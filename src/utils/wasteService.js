@@ -188,6 +188,10 @@ export async function logWasteRecord({
   productName,
   category,
   image,
+  terminalId = null,
+  terminalName = null,
+  terminalCode = null,
+  floorId = null,
 }) {
   const qty = validateWasteInput({ uid, itemId, wastedQty });
 
@@ -215,6 +219,10 @@ export async function logWasteRecord({
     let resolvedUnit = unitType || "Qty";
     let resolvedCat = category || "General";
     let resolvedImg = image || "";
+    let resolvedTerminalId = terminalId || null;
+    let resolvedTerminalName = terminalName || null;
+    let resolvedTerminalCode = terminalCode || null;
+    let resolvedFloorId = floorId || null;
 
     if (itemSnap.exists()) {
       const itemData = itemSnap.data();
@@ -224,6 +232,10 @@ export async function logWasteRecord({
       resolvedUnit = itemData.unitType || itemData.unit || resolvedUnit;
       resolvedCat = itemData.category || resolvedCat;
       resolvedImg = itemData.image || itemData.imageUrl || resolvedImg;
+      resolvedTerminalId = itemData.terminalId || resolvedTerminalId;
+      resolvedTerminalName = itemData.terminalName || resolvedTerminalName;
+      resolvedTerminalCode = itemData.terminalCode || resolvedTerminalCode;
+      resolvedFloorId = itemData.floorId || resolvedFloorId;
 
       if (qty > currentStock) {
         throw new Error(
@@ -274,6 +286,10 @@ export async function logWasteRecord({
       reportedBy: reportedBy || "Store Owner",
       shopMode: shopMode === "global" ? "global" : "local",
       inventoryReduced: itemSnap.exists(),
+      terminalId: resolvedTerminalId || null,
+      terminalName: resolvedTerminalName || null,
+      terminalCode: resolvedTerminalCode || null,
+      floorId: resolvedFloorId || null,
       createdAt: serverTimestamp(),
     };
 
@@ -811,6 +827,10 @@ export async function logManualProfitSale({
   appMode = "local",
   branchId = "main_branch",
   branchName = "Main Branch",
+  terminalId = null,
+  terminalName = null,
+  terminalCode = null,
+  floorId = null,
 }) {
   if (!uid || typeof uid !== "string" || !uid.trim()) {
     throw new Error("User must be authenticated to record profit.");
@@ -872,6 +892,10 @@ export async function logManualProfitSale({
     shopType: isRestaurant ? "restaurant" : "retail",
     branchId: branchId || "main_branch",
     branchName: branchName || "Main Branch",
+    terminalId: terminalId || null,
+    terminalName: terminalName || null,
+    terminalCode: terminalCode || null,
+    floorId: floorId || null,
     createdAt: serverTimestamp(),
   };
 

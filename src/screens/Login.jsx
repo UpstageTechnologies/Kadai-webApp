@@ -4,6 +4,7 @@ import { doc, getDoc, collection, getDocs, query, where, updateDoc } from "fireb
 import { auth, db } from "../utils/firebase";
 import { Link } from "react-router-dom";
 import { verifyPassword } from "../utils/cryptoUtils";
+import { getHomeRouteForRole, isStaffAccountActiveAndApproved, normalizeRole } from "../utils/authSession";
 
 export default function Login() {
   const [loginType, setLoginType] = useState("owner"); // "owner" | "staff"
@@ -118,9 +119,21 @@ export default function Login() {
         return;
       }
 
-      // Check account active/inactive status
+      // Check account active/inactive & approval status (especially for Finance Manager / Accountant)
       if (staffData.status === "inactive" || staffData.isActive === false) {
         setError("This staff account is currently inactive / deactivated. Please contact your store manager ⚠️");
+        setLoading(false);
+        return;
+      }
+
+      const staffRole = normalizeRole(staffData.role || "employee");
+      if (!isStaffAccountActiveAndApproved(staffData)) {
+        const appStatus = String(staffData.approvalStatus || "pending").toLowerCase();
+        setError(
+          appStatus === "rejected"
+            ? "Access for this Finance / Accounting account was rejected by the Admin ❌"
+            : "This Finance / Accounting account is awaiting Admin approval before first login ⏳"
+        );
         setLoading(false);
         return;
       }
@@ -133,7 +146,6 @@ export default function Login() {
         return;
       }
 
-      const staffRole = (staffData.role || "employee").toLowerCase();
       let masterUid = staffData.masterUid || staffData.ownerUid || staffData.userId || staffData.uid || "";
 
       // Auto-heal masterUid if missing from root doc (searches users/{uDoc}/staffs/{id})
@@ -168,7 +180,30 @@ export default function Login() {
       localStorage.setItem("staff_id", staffData.staffId || trimmedId);
       localStorage.setItem("staff_name", staffData.name || "Staff Member");
       localStorage.setItem("staff_role", staffRole);
+      localStorage.setItem("staff_approval_status", String(staffData.approvalStatus || "approved"));
+      if (staffData.permissions) {
+        localStorage.setItem("staff_permissions", JSON.stringify(staffData.permissions));
+      } else {
+        localStorage.removeItem("staff_permissions");
+      }
       localStorage.setItem("is_staff", "true");
+
+      // Also verify authoritative subcollection doc in users/{masterUid}/staffs/{id}
+      try {
+        const subSnap = await getDoc(doc(db, "users", masterUid, "staffs", staffData.staffId || trimmedId));
+        if (subSnap.exists()) {
+          const subData = subSnap.data();
+          if (!isStaffAccountActiveAndApproved(subData)) {
+            localStorage.removeItem("uid");
+            localStorage.removeItem("is_staff");
+            setError("This staff account is deactivated or awaiting Admin approval ⚠️");
+            setLoading(false);
+            return;
+          }
+        }
+      } catch (subErr) {
+        console.warn("Staff verification notice:", subErr);
+      }
 
       // Pre-fetch store profile to set shop_type and store_name
       try {
@@ -185,19 +220,7 @@ export default function Login() {
       }
 
       // Dynamic role-based redirection
-      if (staffRole === "waiter") {
-        window.location.href = "/waiter";
-      } else if (staffRole === "kitchen") {
-        window.location.href = "/kitchen";
-      } else if (staffRole === "pharmacist") {
-        window.location.href = "/pharmacist";
-      } else if (staffRole === "ward_incharge" || staffRole === "ward-incharge" || staffRole === "wardincharge") {
-        window.location.href = "/ward";
-      } else if (staffRole === "lab_technician" || staffRole === "lab-technician" || staffRole === "labtechnician") {
-        window.location.href = "/lab";
-      } else {
-        window.location.href = "/dashboard";
-      }
+      window.location.href = getHomeRouteForRole(staffRole, true);
     } catch (err) {
       console.error("Staff Login Error:", err);
       setError(err.message || "Failed to sign in staff account.");
@@ -217,7 +240,7 @@ export default function Login() {
           <p style={styles.subtitle}>
             {loginType === "owner"
               ? "Sign in to manage your shop, restaurant & inventory"
-              : "Staff portal: Pharmacist POS, Hospital Ward, Diagnostic Lab, Waiter & Kitchen"}
+              : "Staff portal: Finance Manager, Accountant, Cashier, Medical, Waiter & Kitchen"}
           </p>
         </div>
 
@@ -304,14 +327,14 @@ export default function Login() {
           /* STAFF FORM */
           <form onSubmit={handleStaffLogin} style={styles.form}>
             <div style={styles.staffNotice}>
-              ℹ️ Waiters, Kitchen Chefs & Store Staff: Enter your assigned Staff ID (e.g. <b>WTR-01</b>, <b>KIT-01</b>).
+              ℹ️ Finance Manager, Accountant, Cashier &amp; Store Staff: Enter your assigned Staff ID (e.g. <b>FIN-101</b>, <b>ACC-101</b>, <b>WTR-01</b>).
             </div>
 
             <div style={styles.inputGroup}>
               <label style={styles.label}>Staff ID</label>
               <input
                 type="text"
-                placeholder="e.g. WTR-01 / KIT-01"
+                placeholder="e.g. FIN-101 / ACC-101 / WTR-01"
                 value={staffId}
                 onChange={(e) => setStaffId(e.target.value)}
                 style={{ ...styles.input, textTransform: "uppercase", fontWeight: "700", letterSpacing: "1px" }}

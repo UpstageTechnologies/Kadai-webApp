@@ -1,5 +1,6 @@
 import { collection, getDocs, doc, updateDoc, setDoc, serverTimestamp } from "firebase/firestore";
 import { db } from "./firebase.js";
+import { itemMatchesTerminal } from "./terminalService.js";
 
 /**
  * Formats a raw material stock quantity with human-friendly packet + sub-unit breakdown.
@@ -165,6 +166,8 @@ export async function deductRecipeStock(uid, orderedItems, options = {}) {
   }
 
   const targetBranchId = typeof options === "string" ? options : (options?.branchId || null);
+  const targetTerminalId = typeof options === "object" ? (options?.terminalId || null) : null;
+  const primaryTerminalId = typeof options === "object" ? (options?.primaryTerminalId || null) : null;
   const isTargetPrimary = !targetBranchId || targetBranchId === "main_branch" || targetBranchId === "main_default" || targetBranchId === "BR-01";
 
   const itemMatchesBranch = (data) => {
@@ -175,6 +178,10 @@ export async function deductRecipeStock(uid, orderedItems, options = {}) {
       (isTargetPrimary && (data.branchId === "main_branch" || data.branchId === "main_default" || data.branchId === "BR-01"))
     );
   };
+
+  const itemMatchesScope = (data) =>
+    itemMatchesBranch(data) &&
+    itemMatchesTerminal(data, { terminalId: targetTerminalId, primaryTerminalId });
 
   try {
     // 1. Fetch user's recipes
@@ -197,7 +204,7 @@ export async function deductRecipeStock(uid, orderedItems, options = {}) {
     if (!rawSnap.empty) {
       rawSnap.forEach((d) => {
         const data = d.data();
-        if (itemMatchesBranch(data)) {
+        if (itemMatchesScope(data)) {
           rawMap[d.id] = { id: d.id, ...data };
         }
       });
@@ -205,7 +212,7 @@ export async function deductRecipeStock(uid, orderedItems, options = {}) {
     if (!invSnap.empty) {
       invSnap.forEach((d) => {
         const data = d.data();
-        if (itemMatchesBranch(data)) {
+        if (itemMatchesScope(data)) {
           const existing = rawMap[d.id];
           rawMap[d.id] = {
             id: d.id,
@@ -226,6 +233,9 @@ export async function deductRecipeStock(uid, orderedItems, options = {}) {
     if (!recipesSnap.empty) {
       recipesSnap.forEach((d) => {
         const data = d.data();
+        if (targetTerminalId && !itemMatchesTerminal(data, { terminalId: targetTerminalId, primaryTerminalId })) {
+          return;
+        }
         const rId = String(d.id);
         recipeMap[rId] = data;
         if (data.productId) recipeMap[String(data.productId)] = data;
@@ -525,12 +535,19 @@ export function evaluateRecipeIngredientAlerts({
   recipes = [],
   rawMaterials = [],
   inventoryItems = [],
+  terminalId = null,
+  primaryTerminalId = null,
 } = {}) {
   const byId = new Map();
   const byName = new Map();
 
+  const matchesScope = (item) =>
+    !terminalId ||
+    terminalId === "all" ||
+    itemMatchesTerminal(item, { terminalId, primaryTerminalId });
+
   const registerItem = (item, fromInventory = false) => {
-    if (!item) return;
+    if (!item || !matchesScope(item)) return;
     const id = String(item.id || "");
     const name = String(item.itemName || item.name || "").trim();
     const keyName = name.toLowerCase();

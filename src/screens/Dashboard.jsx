@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
+import { useNavigate } from "react-router-dom";
 import { collection, onSnapshot, addDoc, updateDoc, deleteDoc, doc, getDoc, setDoc, serverTimestamp, writeBatch } from "firebase/firestore";
 import { db, auth } from "../utils/firebase";
 import { signOut } from "firebase/auth";
@@ -14,7 +15,8 @@ import PurchaseReport from "./PurchaseReport";
 import FeedbackScreen from "./FeedbackScreen";
 import BranchManagement from "./BranchManagement";
 import TerminalManagement from "./TerminalManagement";
-import PosTerminalBar from "../components/PosTerminalBar";
+import DashboardOverview from "./DashboardOverview";
+import { PosProductGrid } from "../components/PosProductCatalog";
 import RoomManagement from "./medical/RoomManagement";
 import LabManagement from "./medical/LabManagement";
 import CustomerManagement from "./CustomerManagement";
@@ -61,8 +63,9 @@ import {
 } from "../utils/customerCrmService";
 
 export default function Dashboard({ initialTab = "sales", pharmacistMode = false }) {
+  const navigate = useNavigate();
   const currentUid = auth.currentUser?.uid || localStorage.getItem("uid");
-  const [activeTab, setActiveTab] = useState(initialTab === "dashboard" ? "sales" : initialTab);
+  const [activeTab, setActiveTab] = useState(initialTab);
   const [products, setProducts] = useState([]);
   const [categories, setCategories] = useState(["All"]);
   const [loading, setLoading] = useState(() => Boolean(localStorage.getItem("uid")));
@@ -339,7 +342,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
   const [productFloorId, setProductFloorId] = useState("all");
   const [productTerminalId, setProductTerminalId] = useState("all");
   const [inventoryFloorFilter, setInventoryFloorFilter] = useState("all");
-  const [inventoryTerminalFilter, setInventoryTerminalFilter] = useState("all");
+  const [inventoryTermOverride, setInventoryTermOverride] = useState({ baseId: "", value: null });
 
   // POS Floor & Terminal Architecture States
   const [floorsList, setFloorsList] = useState([]);
@@ -410,9 +413,19 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
     );
   }, [activeTerminalId, isStaff, authorizedTerminalsForUser, primaryTerminalObj?.id]);
 
+  const activeTermBaseId = activeTerminalObj?.id || "";
+  const inventoryTerminalFilter =
+    (inventoryTermOverride.baseId === activeTermBaseId ? inventoryTermOverride.value : null) ||
+    activeTermBaseId ||
+    "all";
+  const setInventoryTerminalFilter = (val) => {
+    setInventoryTermOverride({ baseId: activeTermBaseId, value: val });
+  };
+
   const handleSelectActiveTerminal = (term) => {
     const tId = term?.id || "";
     setActiveTerminalId(tId);
+    setInventoryTermOverride({ baseId: tId, value: null });
     setSelectedCategory("All");
     if (currentUid) {
       if (tId) {
@@ -1481,7 +1494,11 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
       const targetKot = kitchenOrders.find((k) => k.id === orderId);
       if (targetKot && Array.isArray(targetKot.items) && !targetKot.ingredientsDeducted) {
         try {
-          await deductRecipeStock(currentUid, targetKot.items, { branchId: targetKot.branchId || activeBranchId });
+          await deductRecipeStock(currentUid, targetKot.items, {
+            branchId: targetKot.branchId || activeBranchId,
+            terminalId: targetKot.terminalId || activeTerminalObj?.id || null,
+            primaryTerminalId: primaryTerminalObj?.id || null,
+          });
         } catch (stockErr) {
           console.warn("[Dashboard] KOT recipe deduction notice:", stockErr);
         }
@@ -2261,7 +2278,11 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
 
         // Deduct raw material recipe ingredients from stock in real-time
         try {
-          const recipeDeductionResult = await deductRecipeStock(currentUid, sanitizedBillItems, { branchId: activeBranchId || "main_branch" });
+          const recipeDeductionResult = await deductRecipeStock(currentUid, sanitizedBillItems, {
+            branchId: activeBranchId || "main_branch",
+            terminalId: activeTerminalObj?.id || null,
+            primaryTerminalId: primaryTerminalObj?.id || null,
+          });
           const emptyIngs = recipeDeductionResult?.outOfStockIngredients || [];
           const lowIngs = recipeDeductionResult?.lowStockIngredients || [];
           if (emptyIngs.length > 0 || lowIngs.length > 0) {
@@ -2621,7 +2642,9 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
       (activeTab === "inventory" && inventoryTerminalFilter !== "all"
         ? terminalsList.find((t) => t.id === inventoryTerminalFilter)
         : null) ||
-      (activeTab === "sales" && activeTerminalObj ? activeTerminalObj : null);
+      activeTerminalObj ||
+      primaryTerminalObj ||
+      null;
 
     const effectiveSub = resolveTerminalSubscription(rawUserData, targetTerm);
     const scopedProductCount = countProductsForTerminalLimit(products, {
@@ -2963,8 +2986,10 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
       recipes: restaurantRecipes,
       rawMaterials: restaurantRawMaterials,
       inventoryItems: restaurantRawInventory,
+      terminalId: activeTerminalObj?.id || null,
+      primaryTerminalId: primaryTerminalObj?.id || null,
     });
-  }, [isRestaurant, restaurantRecipes, restaurantRawMaterials, restaurantRawInventory]);
+  }, [isRestaurant, restaurantRecipes, restaurantRawMaterials, restaurantRawInventory, activeTerminalObj?.id, primaryTerminalObj?.id]);
 
   const outOfStockRecipeAlerts = useMemo(
     () => recipeStockAlerts.filter((a) => a.isOutOfStock),
@@ -3004,6 +3029,25 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
     activeTerminalCategories,
     activeTerminalInventoryDocs,
     shopInventoryMode,
+    primaryTerminalObj?.id,
+  ]);
+
+  const filteredInventoryItems = useMemo(() => {
+    return filterProductsForCatalog(products, {
+      inventoryMode: shopInventoryMode,
+      terminalId: inventoryTerminalFilter !== "all" ? inventoryTerminalFilter : null,
+      floorId:
+        inventoryTerminalFilter !== "all"
+          ? terminalsList.find((t) => t.id === inventoryTerminalFilter)?.floorId || null
+          : inventoryFloorFilter,
+      primaryTerminalId: primaryTerminalObj?.id || null,
+    });
+  }, [
+    products,
+    shopInventoryMode,
+    inventoryTerminalFilter,
+    inventoryFloorFilter,
+    terminalsList,
     primaryTerminalObj?.id,
   ]);
 
@@ -3242,6 +3286,21 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
 
         {/* Center Area: Main Navigation Bar Options (moved from hamburger menu) */}
         <nav style={styles.navLinksGroup}>
+          {!isPharmacist && (
+            <button
+              type="button"
+              onClick={() => setActiveTab("dashboard")}
+              style={{
+                ...styles.navTabBtn,
+                ...(activeTab === "dashboard" ? styles.navTabBtnActive : {})
+              }}
+              title="Terminal session and live sales overview"
+            >
+              <span style={{ fontSize: "14px" }}>📊</span>
+              <span>Dashboard</span>
+            </button>
+          )}
+
           {/* 1. Billing / Sales */}
           <button
             type="button"
@@ -3634,6 +3693,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                         ? "#6d28d9"
                         : "#c2410c";
 
+                      const isFinanceNotif = n.targetRoute === "/finance" || Boolean(n.targetTab);
                       return (
                       <div
                         key={n.id}
@@ -3643,13 +3703,18 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                           backgroundColor: bgColor,
                           border: `1px solid ${borderColor}`,
                           marginBottom: "6px",
-                          cursor: isRecipeAlert ? "pointer" : "default",
+                          cursor: isRecipeAlert || isFinanceNotif ? "pointer" : "default",
                         }}
                         onClick={() => {
                           if (isRecipeAlert) {
                             setOwnerNotifDropdownOpen(false);
                             setRecipeInitialSubTab("raw_materials");
                             setActiveTab("recipes");
+                          } else if (isFinanceNotif) {
+                            setOwnerNotifDropdownOpen(false);
+                            const tTab = n.targetTab || n.data?.targetTab || "overview";
+                            const eId = n.entityId || n.data?.entityId || "";
+                            navigate(eId ? `/finance?tab=${encodeURIComponent(tTab)}&id=${encodeURIComponent(eId)}` : `/finance?tab=${encodeURIComponent(tTab)}`);
                           }
                         }}
                       >
@@ -3882,114 +3947,6 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
               {userSubscription.plan.toUpperCase()}
             </span>
           </button>
-          <button 
-            type="button"
-            onClick={() => { setActiveTab("staff"); setProfileDropdownOpen(false); }}
-            style={{ ...styles.dropdownItem, backgroundColor: activeTab === "staff" ? "#fff7ed" : "transparent", color: activeTab === "staff" ? "#fc8019" : "#334155" }}
-          >
-            👥 {isMedical ? "Medical Staff Accounts" : "Staff Accounts & Attendance"}
-          </button>
-          {isMedical && (
-            <>
-              <button 
-                type="button"
-                onClick={() => { setActiveTab("rooms"); setProfileDropdownOpen(false); }}
-                style={{ ...styles.dropdownItem, backgroundColor: activeTab === "rooms" ? "#fff7ed" : "transparent", color: activeTab === "rooms" ? "#fc8019" : "#334155" }}
-              >
-                🏥 Hospital Ward & Rooms
-              </button>
-              <button 
-                type="button"
-                onClick={() => { setActiveTab("lab"); setProfileDropdownOpen(false); }}
-                style={{ ...styles.dropdownItem, backgroundColor: activeTab === "lab" ? "#fff7ed" : "transparent", color: activeTab === "lab" ? "#fc8019" : "#334155" }}
-              >
-                🧪 Laboratory & Diagnostics
-              </button>
-            </>
-          )}
-          <button 
-            type="button"
-            onClick={() => { setActiveTab("customers"); setProfileDropdownOpen(false); }}
-            style={{ ...styles.dropdownItem, backgroundColor: activeTab === "customers" ? "#fff7ed" : "transparent", color: activeTab === "customers" ? "#fc8019" : "#334155" }}
-          >
-            🎁 Customer CRM &amp; Khata
-          </button>
-          <button 
-            type="button"
-            onClick={() => { setActiveTab("branches"); setProfileDropdownOpen(false); }}
-            style={{ ...styles.dropdownItem, backgroundColor: activeTab === "branches" ? "#fff7ed" : "transparent", color: activeTab === "branches" ? "#fc8019" : "#334155" }}
-          >
-            🏢 Multi-Store Branches (கிளைகள்)
-          </button>
-          {!isStaff && (
-            <button 
-              type="button"
-              onClick={() => { setActiveTab("terminals"); setProfileDropdownOpen(false); }}
-              style={{ ...styles.dropdownItem, backgroundColor: activeTab === "terminals" ? "#fff7ed" : "transparent", color: activeTab === "terminals" ? "#fc8019" : "#334155" }}
-            >
-              🖥️ Terminal Management
-            </button>
-          )}
-          <button 
-            type="button"
-            onClick={() => { setActiveTab("waste"); setProfileDropdownOpen(false); }}
-            style={{ ...styles.dropdownItem, backgroundColor: activeTab === "waste" ? "#fff7ed" : "transparent", color: activeTab === "waste" ? "#fc8019" : "#334155" }}
-          >
-            📊 Profit, Loss &amp; Waste Tracking
-          </button>
-          <div style={{ height: "1px", backgroundColor: "#e2e8f0", margin: "4px 0" }} />
-          {isMedical ? (
-            <>
-              <a 
-                href="/pharmacist"
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ ...styles.dropdownItem, textDecoration: "none", color: "#0284c7", display: "flex", justifyContent: "space-between", alignItems: "center" }}
-              >
-                <span>💊 Open Pharmacist Portal</span>
-                <span style={{ fontSize: "11px" }}>↗</span>
-              </a>
-              <a 
-                href="/ward"
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ ...styles.dropdownItem, textDecoration: "none", color: "#7c3aed", display: "flex", justifyContent: "space-between", alignItems: "center" }}
-              >
-                <span>🏥 Open Ward Portal</span>
-                <span style={{ fontSize: "11px" }}>↗</span>
-              </a>
-              <a 
-                href="/lab"
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ ...styles.dropdownItem, textDecoration: "none", color: "#059669", display: "flex", justifyContent: "space-between", alignItems: "center" }}
-              >
-                <span>🧪 Open Lab Portal</span>
-                <span style={{ fontSize: "11px" }}>↗</span>
-              </a>
-            </>
-          ) : (
-            <>
-              <a 
-                href="/waiter"
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ ...styles.dropdownItem, textDecoration: "none", color: "#0284c7", display: "flex", justifyContent: "space-between", alignItems: "center" }}
-              >
-                <span>🍽️ Open Waiter Portal</span>
-                <span style={{ fontSize: "11px" }}>↗</span>
-              </a>
-              <a 
-                href="/kitchen"
-                target="_blank"
-                rel="noopener noreferrer"
-                style={{ ...styles.dropdownItem, textDecoration: "none", color: "#ea580c", display: "flex", justifyContent: "space-between", alignItems: "center" }}
-              >
-                <span>👨‍🍳 Open Kitchen Display (KDS)</span>
-                <span style={{ fontSize: "11px" }}>↗</span>
-              </a>
-            </>
-          )}
           <div style={{ height: "1px", backgroundColor: "#e2e8f0", margin: "4px 0" }} />
           <button 
             type="button"
@@ -4030,32 +3987,6 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
 
             <div style={styles.drawerContent}>
               <div style={styles.drawerSectionHeader}>POS &amp; Operations</div>
-              <button
-                type="button"
-                onClick={() => { setActiveTab("sales"); setHamburgerOpen(false); }}
-                style={{
-                  ...styles.drawerItem,
-                  backgroundColor: activeTab === "sales" ? "#fff7ed" : "transparent",
-                  color: activeTab === "sales" ? "#ea580c" : "#1e293b",
-                  fontWeight: activeTab === "sales" ? "800" : "600",
-                }}
-              >
-                <span>🧾</span>
-                <span>POS Billing</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setActiveTab("inventory"); setHamburgerOpen(false); }}
-                style={{
-                  ...styles.drawerItem,
-                  backgroundColor: activeTab === "inventory" ? "#fff7ed" : "transparent",
-                  color: activeTab === "inventory" ? "#ea580c" : "#1e293b",
-                  fontWeight: activeTab === "inventory" ? "800" : "600",
-                }}
-              >
-                <span>📦</span>
-                <span>{isRestaurant ? "Menu Items" : "Inventory"}</span>
-              </button>
               {!isStaff && (
                 <button
                   type="button"
@@ -4071,49 +4002,23 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                   <span>Terminal Management</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => { setActiveTab("orders"); setHamburgerOpen(false); }}
-                style={{
-                  ...styles.drawerItem,
-                  backgroundColor: activeTab === "orders" ? "#fff7ed" : "transparent",
-                  color: activeTab === "orders" ? "#ea580c" : "#1e293b",
-                  fontWeight: activeTab === "orders" ? "800" : "600",
-                }}
-              >
-                <span>🌐</span>
-                <span>Online Orders &amp; Sales</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setActiveTab("purchases"); setHamburgerOpen(false); }}
-                style={{
-                  ...styles.drawerItem,
-                  backgroundColor: activeTab === "purchases" ? "#fff7ed" : "transparent",
-                  color: activeTab === "purchases" ? "#ea580c" : "#1e293b",
-                  fontWeight: activeTab === "purchases" ? "800" : "600",
-                }}
-              >
-                <span>📊</span>
-                <span>Purchase Report</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => { setActiveTab("customers"); setHamburgerOpen(false); }}
-                style={{
-                  ...styles.drawerItem,
-                  backgroundColor: activeTab === "customers" ? "#fff7ed" : "transparent",
-                  color: activeTab === "customers" ? "#ea580c" : "#1e293b",
-                  fontWeight: activeTab === "customers" ? "800" : "600",
-                }}
-              >
-                <span>👥</span>
-                <span>Customer CRM &amp; Khata</span>
-              </button>
 
               {!isStaff && (
                 <>
                   <div style={styles.drawerSectionHeader}>Management</div>
+                  <button
+                    type="button"
+                    onClick={() => { setHamburgerOpen(false); navigate("/finance"); }}
+                    style={{
+                      ...styles.drawerItem,
+                      backgroundColor: "#f0fdfa",
+                      color: "#0f766e",
+                      fontWeight: "800",
+                    }}
+                  >
+                    <span>💼</span>
+                    <span>Finance &amp; Accounting</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => { setActiveTab("staff"); setHamburgerOpen(false); }}
@@ -4179,30 +4084,54 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
         ...styles.mainContent,
         ...(activeTab === "sales" ? { minHeight: 0, overflow: "hidden", display: "flex", flexDirection: "column" } : {})
       }}>
+        {activeTab === "dashboard" && (
+          <DashboardOverview
+            shopId={currentUid}
+            storeName={userProfile.storeName}
+            isStaff={isStaff}
+            staffId={staffId}
+            staffName={staffName}
+            floors={floorsList}
+            terminals={terminalsList}
+            terminalsLoaded={terminalsLoaded}
+            activeTerminal={activeTerminalObj}
+            activeSession={resolvedActiveSession}
+            onSelectTerminal={handleSelectActiveTerminal}
+            onSessionOpened={(term, sess) => {
+              handleSelectActiveTerminal(term);
+              setActiveSessionDoc(sess);
+            }}
+            onSessionClosed={() => {
+              setActiveSessionDoc(null);
+            }}
+            onOpenTerminalManagement={!isStaff ? () => setActiveTab("terminals") : undefined}
+            statTotalSalesText={statTotalSalesText}
+            statOrdersText={statOrdersText}
+            statCustomersText={statCustomersText}
+            statAvgOrderText={statAvgOrderText}
+            statSalesGrowth={statSalesGrowth}
+            statOrdersGrowth={statOrdersGrowth}
+            statCustomersGrowth={statCustomersGrowth}
+            statAvgGrowth={statAvgGrowth}
+            showPnlButton={!isStaff && terminalsList.length > 0}
+            statsTimeframe={statsTimeframe}
+            onOpenPnl={() => setShowConsolidatedPnlModal(true)}
+            onSelectTimeframe={setStatsTimeframe}
+            products={terminalScopedProducts}
+            loading={loading}
+            isRestaurant={isRestaurant}
+            currentBill={currentBill}
+            onAddToBill={addToCurrentBill}
+            onRemoveFromBill={removeFromCurrentBill}
+            onOpenFeedback={openProductFeedbackModal}
+            getProductFeedbackData={getProductFeedbackData}
+            onOpenAddModal={openAddModal}
+          />
+        )}
+
         {/* TAB 1: POS TERMINAL */}
         {activeTab === "sales" && (
           <>
-            <PosTerminalBar
-              shopId={currentUid}
-              storeName={userProfile.storeName}
-              isStaff={isStaff}
-              staffId={staffId}
-              staffName={staffName}
-              floors={floorsList}
-              terminals={terminalsList}
-              terminalsLoaded={terminalsLoaded}
-              activeTerminal={activeTerminalObj}
-              activeSession={resolvedActiveSession}
-              onSelectTerminal={handleSelectActiveTerminal}
-              onSessionOpened={(term, sess) => {
-                handleSelectActiveTerminal(term);
-                setActiveSessionDoc(sess);
-              }}
-              onSessionClosed={() => {
-                setActiveSessionDoc(null);
-              }}
-              onOpenTerminalManagement={!isStaff ? () => setActiveTab("terminals") : undefined}
-            />
             <div style={{ ...styles.posLayout, flex: 1, minHeight: 0 }}>
             {/* LEFT SIDE: Current Bill / Cart Summary (Full Height) */}
             <div style={styles.posLeftPane}>
@@ -4483,30 +4412,6 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                 )}
                 <div style={{ display: "flex", gap: "10px", marginBottom: "12px" }}>
                   <button 
-                    type="button"
-                    style={{ 
-                      flex: 1, 
-                      padding: "14px 10px", 
-                      backgroundColor: currentBill.length === 0 ? "#f8fafc" : "#fff7ed", 
-                      color: currentBill.length === 0 ? "#94a3b8" : "#ea580c", 
-                      border: currentBill.length === 0 ? "1.5px solid #e2e8f0" : "1.5px solid #fed7aa", 
-                      borderRadius: "12px", 
-                      fontWeight: "800", 
-                      fontSize: "13.5px", 
-                      cursor: currentBill.length === 0 ? "not-allowed" : "pointer",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      gap: "6px"
-                    }}
-                    disabled={currentBill.length === 0}
-                    onClick={handleHoldOrder}
-                    title="Place active bill on hold"
-                  >
-                    <span>⏸️</span>
-                    <span>Hold / நிறுத்திவை</span>
-                  </button>
-                  <button 
                     style={{ 
                       flex: 2, 
                       padding: "14px 16px", 
@@ -4531,7 +4436,6 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                   </button>
                 </div>
 
-                {/* SPEED DIAL SECTION (1 - 8 FAST SELLING PRODUCTS) */}
                 <div style={styles.speedDialSection}>
                   <button 
                     type="button" 
@@ -4632,6 +4536,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                     </div>
                   )}
                 </div>
+
               </div>
             </div>
 
@@ -4845,143 +4750,8 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                     </div>
                   </div>
 
-                  {!isStaff && terminalsList.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setShowConsolidatedPnlModal(true)}
-                      style={{
-                        flexShrink: 0,
-                        padding: "7px 12px",
-                        borderRadius: "10px",
-                        border: "1.5px solid #4338ca",
-                        backgroundColor: "#eef2ff",
-                        color: "#3730a3",
-                        fontSize: "12px",
-                        fontWeight: "800",
-                        cursor: "pointer",
-                        marginRight: "8px",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "5px",
-                      }}
-                      title="View combined Sales & Profit/Loss across all terminals"
-                    >
-                      📊 All Terminals P&amp;L
-                    </button>
-                  )}
-                  <div style={{ ...styles.statsTimeframePill, flexShrink: 0 }}>
-                    <button
-                      type="button"
-                      onClick={() => setStatsTimeframe("today")}
-                      style={{
-                        ...styles.statsTimeframeBtn,
-                        backgroundColor: statsTimeframe === "today" ? "#0d9488" : "transparent",
-                        color: statsTimeframe === "today" ? "#ffffff" : "#64748b",
-                        fontWeight: statsTimeframe === "today" ? "700" : "600"
-                      }}
-                    >
-                      Today
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setStatsTimeframe("all")}
-                      style={{
-                        ...styles.statsTimeframeBtn,
-                        backgroundColor: statsTimeframe === "all" ? "#0d9488" : "transparent",
-                        color: statsTimeframe === "all" ? "#ffffff" : "#64748b",
-                        fontWeight: statsTimeframe === "all" ? "700" : "600"
-                      }}
-                    >
-                      All Time
-                    </button>
-                  </div>
                 </div>
 
-                {/* 4 Compact Analytics Metric Cards Grid */}
-                <div style={styles.salesStatsCardsGrid}>
-                  {/* CARD 1: Total Sales */}
-                  <div style={styles.salesStatCard}>
-                    <div style={styles.statCardHeader}>
-                      <div style={{ display: "flex", alignItems: "center", gap: "7px", minWidth: 0 }}>
-                        <div style={styles.statCardIconCircle}>
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M6 3h12M6 8h12M6 13l8.5 8M6 13h3a4.5 4.5 0 0 0 0-9"/>
-                          </svg>
-                        </div>
-                        <span style={styles.statCardTitle}>Total Sales</span>
-                      </div>
-                      <span style={styles.statCardThreeDots} title="Total revenue from sales">⋮</span>
-                    </div>
-                    <div style={styles.statCardValue}>{statTotalSalesText}</div>
-                    <div style={styles.statCardSubtext}>
-                      <span style={styles.statCardArrowUp}>↑</span> {statSalesGrowth}
-                    </div>
-                  </div>
-
-                  {/* CARD 2: Orders */}
-                  <div style={styles.salesStatCard}>
-                    <div style={styles.statCardHeader}>
-                      <div style={{ display: "flex", alignItems: "center", gap: "7px", minWidth: 0 }}>
-                        <div style={styles.statCardIconCircle}>
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                            <rect x="5" y="4" width="14" height="16" rx="2"/>
-                            <path d="M9 4a2 2 0 0 1 4 0"/>
-                            <path d="M9 12l2 2 4-4"/>
-                          </svg>
-                        </div>
-                        <span style={styles.statCardTitle}>Orders</span>
-                      </div>
-                      <span style={styles.statCardThreeDots} title="Total number of orders">⋮</span>
-                    </div>
-                    <div style={styles.statCardValue}>{statOrdersText}</div>
-                    <div style={styles.statCardSubtext}>
-                      <span style={styles.statCardArrowUp}>↑</span> {statOrdersGrowth}
-                    </div>
-                  </div>
-
-                  {/* CARD 3: Customers */}
-                  <div style={styles.salesStatCard}>
-                    <div style={styles.statCardHeader}>
-                      <div style={{ display: "flex", alignItems: "center", gap: "7px", minWidth: 0 }}>
-                        <div style={styles.statCardIconCircle}>
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
-                            <circle cx="9" cy="7" r="4"/>
-                            <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
-                            <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
-                          </svg>
-                        </div>
-                        <span style={styles.statCardTitle}>Customers</span>
-                      </div>
-                      <span style={styles.statCardThreeDots} title="Total unique customers">⋮</span>
-                    </div>
-                    <div style={styles.statCardValue}>{statCustomersText}</div>
-                    <div style={styles.statCardSubtext}>
-                      <span style={styles.statCardArrowUp}>↑</span> {statCustomersGrowth}
-                    </div>
-                  </div>
-
-                  {/* CARD 4: Avg. Order Value */}
-                  <div style={styles.salesStatCard}>
-                    <div style={styles.statCardHeader}>
-                      <div style={{ display: "flex", alignItems: "center", gap: "7px", minWidth: 0 }}>
-                        <div style={styles.statCardIconCircle}>
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                            <path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/>
-                            <line x1="3" y1="6" x2="21" y2="6"/>
-                            <path d="M16 10a4 4 0 0 1-8 0"/>
-                          </svg>
-                        </div>
-                        <span style={styles.statCardTitle}>Avg. Order Value</span>
-                      </div>
-                      <span style={styles.statCardThreeDots} title="Average sale value per order">⋮</span>
-                    </div>
-                    <div style={styles.statCardValue}>{statAvgOrderText}</div>
-                    <div style={styles.statCardSubtext}>
-                      <span style={styles.statCardArrowUp}>↑</span> {statAvgGrowth}
-                    </div>
-                  </div>
-                </div>
               </div>
 
               <div style={styles.categoryScroll}>
@@ -4999,52 +4769,6 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                     <span>{cat}</span>
                   </div>
                 ))}
-              </div>
-
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap", marginBottom: "8px" }}>
-                <h2 style={{ ...styles.sectionTitle, margin: 0 }}>
-                  {activeTerminalObj
-                    ? `${activeTerminalObj.name} — ${isRestaurant ? "Menu" : "Products"} (${filteredProducts.length})`
-                    : isRestaurant
-                    ? `Available Foods (${filteredProducts.length})`
-                    : `Available Products (${filteredProducts.length})`}
-                </h2>
-                {activeTerminalObj && !isStaff && (
-                  <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("terminals")}
-                      style={{
-                        padding: "6px 12px",
-                        borderRadius: "8px",
-                        border: "1.5px solid #0d9488",
-                        backgroundColor: "#f0fdfa",
-                        color: "#0f766e",
-                        fontSize: "12px",
-                        fontWeight: "800",
-                        cursor: "pointer",
-                      }}
-                    >
-                      🛍️ Terminal Catalog &amp; Shared Products
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => openAddModal(activeTerminalObj)}
-                      style={{
-                        padding: "6px 12px",
-                        borderRadius: "8px",
-                        border: "1.5px solid #2563eb",
-                        backgroundColor: "#eff6ff",
-                        color: "#1d4ed8",
-                        fontSize: "12px",
-                        fontWeight: "800",
-                        cursor: "pointer",
-                      }}
-                    >
-                      + Add {isRestaurant ? "Food" : "Item"} to {activeTerminalObj.name}
-                    </button>
-                  </div>
-                )}
               </div>
 
               {isRestaurant && outOfStockRecipeAlerts.length > 0 && dismissedRecipeAlertKey !== recipeAlertSignature && (
@@ -5115,159 +4839,19 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                 </div>
               )}
 
-              {loading ? (
-                <div style={styles.centerBox}>{isRestaurant ? "Loading menu items..." : "Loading products..."}</div>
-              ) : filteredProducts.length === 0 ? (
-                <div style={{ ...styles.centerBox, display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
-                  <div>
-                    {activeTerminalObj
-                      ? `No ${isRestaurant ? "food items" : "products"} added to "${activeTerminalObj.name}" yet.`
-                      : isRestaurant
-                      ? "No food items found ❌"
-                      : "No products found ❌"}
-                  </div>
-                  {activeTerminalObj && !isStaff && (
-                    <button
-                      type="button"
-                      onClick={() => openAddModal(activeTerminalObj)}
-                      style={{
-                        padding: "9px 18px",
-                        borderRadius: "10px",
-                        border: "none",
-                        backgroundColor: "#2563eb",
-                        color: "#ffffff",
-                        fontSize: "13px",
-                        fontWeight: "800",
-                        cursor: "pointer",
-                      }}
-                    >
-                      + Add {isRestaurant ? "Hotel Food" : "Product"} to {activeTerminalObj.name}
-                    </button>
-                  )}
-                </div>
-              ) : (
-                <div style={styles.productGrid}>
-                  {filteredProducts.map((item) => {
-                    const itemName = item.itemName || item.name || "Unnamed Item";
-                    const priceVal = item.salesPrice || item.price || 0;
-                    const stock = isRestaurant
-                      ? (item.isAvailable !== false ? "Available" : "Unavailable")
-                      : (item.quantity !== undefined ? item.quantity : (item.isAvailable !== false ? "In Stock" : "Out of Stock"));
-                    const imageVal = item.image || item.imageUrl || "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400";
-                    
-                    const existingBillItem = currentBill.find(b => (b.id && b.id === item.id) || (b.barcode && b.barcode === item.barcode));
-                    const itemQtyInBill = existingBillItem ? existingBillItem.qty : 0;
-
-                    return (
-                      <div key={item.id} style={styles.productCard}>
-                        {/* Interactive Image Area: Click image adds to cart */}
-                        <div 
-                          style={{
-                            ...styles.imageWrapper,
-                            cursor: "pointer"
-                          }}
-                          onClick={() => addToCurrentBill({ ...item, name: itemName, price: priceVal })}
-                          title={`Click image to add "${itemName}" to bill`}
-                        >
-                          <img 
-                            src={imageVal} 
-                            alt={itemName} 
-                            style={styles.productImg} 
-                            onError={(e) => { e.target.onerror = null; e.target.src = "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=400"; }}
-                          />
-                          <span style={styles.stockBadge}>{typeof stock === "number" ? `Stock: ${stock}` : stock}</span>
-                          {/* Redesigned Red Circular Quantity Badge with Micro-Animation */}
-                          {itemQtyInBill > 0 && (
-                            <span 
-                              key={itemQtyInBill}
-                              className="animate-badge-pop"
-                              style={styles.inCartBadge}
-                              title={`${itemQtyInBill} in current cart`}
-                            >
-                              {itemQtyInBill}
-                            </span>
-                          )}
-                        </div>
-                        <div style={styles.productDetails}>
-                          <h4 style={styles.productName} title={itemName}>{itemName}</h4>
-                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "2px", marginBottom: "4px" }}>
-                            <p style={{ ...styles.productCategory, margin: 0 }}>₹{priceVal}</p>
-                            {(() => {
-                              const fbData = getProductFeedbackData(item);
-                              return (
-                                <div 
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    openProductFeedbackModal(item);
-                                  }}
-                                  style={{
-                                    display: "flex",
-                                    alignItems: "center",
-                                    gap: "3px",
-                                    padding: "2px 6px",
-                                    borderRadius: "6px",
-                                    backgroundColor: fbData.count > 0 ? "#fffbeb" : "#f8fafc",
-                                    border: "1px solid " + (fbData.count > 0 ? "#fef3c7" : "#e2e8f0"),
-                                    cursor: "pointer",
-                                    fontSize: "11px"
-                                  }}
-                                  title={fbData.count > 0 ? `Customer Rating: ${fbData.avg}★ (${fbData.count} reviews) - Click to view` : "No customer ratings yet - Click to rate"}
-                                >
-                                  <span style={{ color: fbData.count > 0 ? "#f59e0b" : "#94a3b8", fontSize: "11px" }}>★</span>
-                                  <span style={{ fontWeight: "800", color: fbData.count > 0 ? "#b45309" : "#64748b" }}>
-                                    {fbData.count > 0 ? fbData.avg : "Rate"}
-                                  </span>
-                                  <span style={{ color: fbData.count > 0 ? "#92400e" : "#94a3b8", fontSize: "10px" }}>
-                                    ({fbData.count})
-                                  </span>
-                                </div>
-                              );
-                            })()}
-                          </div>
-                          {itemQtyInBill === 0 ? (
-                            <button 
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                addToCurrentBill({ ...item, name: itemName, price: priceVal });
-                              }} 
-                              style={styles.addBillBtn}
-                            >
-                              {isRestaurant ? "+ Add to Order" : "+ Add to POS Bill"}
-                            </button>
-                          ) : (
-                            <div style={styles.posCardQtyControl} onClick={(e) => e.stopPropagation()}>
-                              <button 
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  removeFromCurrentBill(item.id || item.barcode);
-                                }} 
-                                style={styles.posCardQtyBtn}
-                                title="Decrease"
-                              >
-                                -
-                              </button>
-                              <span style={styles.posCardQtyVal}>{itemQtyInBill}</span>
-                              <button 
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  addToCurrentBill({ ...item, name: itemName, price: priceVal });
-                                }} 
-                                style={styles.posCardQtyBtn}
-                                title="Add more"
-                              >
-                                +
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+              <PosProductGrid
+                products={filteredProducts}
+                loading={loading}
+                isRestaurant={isRestaurant}
+                activeTerminal={activeTerminalObj}
+                isStaff={isStaff}
+                currentBill={currentBill}
+                onAddToBill={addToCurrentBill}
+                onRemoveFromBill={removeFromCurrentBill}
+                onOpenFeedback={openProductFeedbackModal}
+                getProductFeedbackData={getProductFeedbackData}
+                onOpenAddModal={openAddModal}
+              />
             </div>
           </div>
           </>
@@ -5400,6 +4984,11 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
             products={products}
             userProfile={userProfile}
             initialSubTab={recipeInitialSubTab}
+            activeTerminal={activeTerminalObj}
+            terminalsList={terminalsList}
+            primaryTerminalId={primaryTerminalObj?.id || null}
+            shopInventoryMode={shopInventoryMode}
+            onSelectTerminal={handleSelectActiveTerminal}
             onBack={() => setActiveTab("sales")}
           />
         )}
@@ -5412,6 +5001,10 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
             isGlobalMode={isGlobalMode}
             activeBranchId={activeBranchId}
             activeBranchName={activeBranchName}
+            activeTerminal={activeTerminalObj}
+            terminalsList={terminalsList}
+            primaryTerminalId={primaryTerminalObj?.id || null}
+            onSelectTerminal={handleSelectActiveTerminal}
             onBack={() => setActiveTab("sales")}
           />
         )}
@@ -5426,6 +5019,10 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
             activeBranchName={activeBranchName}
             branchesList={branchesList}
             onSelectBranch={handleSelectBranch}
+            activeTerminal={activeTerminalObj}
+            terminalsList={terminalsList}
+            primaryTerminalId={primaryTerminalObj?.id || null}
+            onSelectTerminal={handleSelectActiveTerminal}
             onBack={() => setActiveTab("sales")}
           />
         )}
@@ -5448,8 +5045,25 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                   color: isMedical ? "#0284c7" : isRestaurant ? "#16a34a" : isGlobalMode ? "#059669" : "#4f46e5",
                   border: "1px solid " + (isMedical ? "#bae6fd" : isRestaurant ? "#bbf7d0" : isGlobalMode ? "#a7f3d0" : "#c7d2fe")
                 }}>
-                  {isMedical ? "PHARMACY" : isRestaurant ? "MENU" : isGlobalMode ? "GLOBAL" : "LOCAL"} ({products.length} Items)
+                  {isMedical ? "PHARMACY" : isRestaurant ? "MENU" : isGlobalMode ? "GLOBAL" : "LOCAL"} ({filteredInventoryItems.length} Items)
                 </span>
+                {inventoryTerminalFilter !== "all" && (() => {
+                  const viewingTerm = terminalsList.find((t) => t.id === inventoryTerminalFilter) || activeTerminalObj;
+                  if (!viewingTerm) return null;
+                  return (
+                    <span style={{
+                      fontSize: "11.5px",
+                      fontWeight: "800",
+                      padding: "3px 10px",
+                      borderRadius: "12px",
+                      backgroundColor: "#f0fdf4",
+                      color: "#15803d",
+                      border: "1px solid #bbf7d0",
+                    }}>
+                      🖥️ {viewingTerm.name}{viewingTerm.floorName ? ` • ${viewingTerm.floorName}` : ""}
+                    </span>
+                  );
+                })()}
               </div>
               <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
                 {isRestaurant && (
@@ -5518,42 +5132,151 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                     ))}
                   </div>
 
-                  {primaryTerminalObj && products.some((p) => !p.terminalId && (!p.floorId || p.floorId === "all")) && (
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    {primaryTerminalObj && products.some((p) => !p.terminalId && (!p.floorId || p.floorId === "all")) && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const targetCol = isRestaurant ? "restaurant_menu" : isGlobalMode ? "global_inventory" : "inventory";
+                          const unassignedCount = products.filter((p) => !p.terminalId && (!p.floorId || p.floorId === "all")).length;
+                          if (!window.confirm(`Assign ${unassignedCount} unassigned items (e.g. existing items) to "${primaryTerminalObj.name}"?`)) {
+                            return;
+                          }
+                          try {
+                            const count = await assignUnassignedProductsToTerminal(db, currentUid, targetCol, products, primaryTerminalObj);
+                            setPopupModal({ show: true, message: `Assigned ${count} items to ${primaryTerminalObj.name}! ✅` });
+                          } catch (err) {
+                            alert("Failed to assign items: " + err.message);
+                          }
+                        }}
+                        style={{
+                          padding: "6px 12px",
+                          borderRadius: "8px",
+                          border: "1px solid #bbf7d0",
+                          backgroundColor: "#f0fdf4",
+                          color: "#15803d",
+                          fontSize: "11.5px",
+                          fontWeight: "800",
+                          cursor: "pointer",
+                        }}
+                      >
+                        📌 Save Existing Items to {primaryTerminalObj.name}
+                      </button>
+                    )}
+
+                    {primaryTerminalObj && terminalsList.length > 1 && products.some((p) => p.terminalId === "all") && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const targetCol = isRestaurant ? "restaurant_menu" : isGlobalMode ? "global_inventory" : "inventory";
+                          const sharedAllCount = products.filter((p) => p.terminalId === "all").length;
+                          if (!window.confirm(`Move ${sharedAllCount} "Shared / All Terminals" items exclusively to "${primaryTerminalObj.name}" so other terminals stay separate?`)) {
+                            return;
+                          }
+                          try {
+                            const count = await assignUnassignedProductsToTerminal(
+                              db,
+                              currentUid,
+                              targetCol,
+                              products,
+                              primaryTerminalObj,
+                              { includeSharedAll: true }
+                            );
+                            setPopupModal({ show: true, message: `Moved ${count} items exclusively to ${primaryTerminalObj.name}! ✅` });
+                          } catch (err) {
+                            alert("Failed to move items: " + err.message);
+                          }
+                        }}
+                        style={{
+                          padding: "6px 12px",
+                          borderRadius: "8px",
+                          border: "1px solid #fed7aa",
+                          backgroundColor: "#fff7ed",
+                          color: "#c2410c",
+                          fontSize: "11.5px",
+                          fontWeight: "800",
+                          cursor: "pointer",
+                        }}
+                      >
+                        🔒 Move Shared Items → {primaryTerminalObj.name}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {terminalsList.length > 1 && shopInventoryMode !== INVENTORY_MODES.TERMINAL_WISE && (
+                  <div style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "10px",
+                    flexWrap: "wrap",
+                    backgroundColor: "#fffbeb",
+                    border: "1px solid #fde68a",
+                    borderRadius: "10px",
+                    padding: "8px 12px",
+                  }}>
+                    <span style={{ fontSize: "12px", fontWeight: "700", color: "#92400e" }}>
+                      ⚠️ Catalog Mode is currently set to "{shopInventoryMode}". Enable <strong>Terminal-wise</strong> so Terminal 1 items don&apos;t show in Terminal 2.
+                    </span>
                     <button
                       type="button"
                       onClick={async () => {
-                        const targetCol = isRestaurant ? "restaurant_menu" : isGlobalMode ? "global_inventory" : "inventory";
-                        const unassignedCount = products.filter((p) => !p.terminalId && (!p.floorId || p.floorId === "all")).length;
-                        if (!window.confirm(`Assign ${unassignedCount} unassigned items (e.g. existing items) to "${primaryTerminalObj.name}"?`)) {
-                          return;
-                        }
                         try {
-                          const count = await assignUnassignedProductsToTerminal(db, currentUid, targetCol, products, primaryTerminalObj);
-                          setPopupModal({ show: true, message: `Assigned ${count} items to ${primaryTerminalObj.name}! ✅` });
+                          await setShopInventoryMode(db, currentUid, INVENTORY_MODES.TERMINAL_WISE);
+                          setPopupModal({ show: true, message: "Enabled Terminal-wise separate menus! ✅" });
                         } catch (err) {
-                          alert("Failed to assign items: " + err.message);
+                          alert("Could not switch mode: " + err.message);
                         }
                       }}
                       style={{
-                        padding: "6px 12px",
+                        padding: "5px 12px",
                         borderRadius: "8px",
-                        border: "1px solid #bbf7d0",
-                        backgroundColor: "#f0fdf4",
-                        color: "#15803d",
+                        border: "none",
+                        backgroundColor: "#0f172a",
+                        color: "#ffffff",
                         fontSize: "11.5px",
                         fontWeight: "800",
                         cursor: "pointer",
                       }}
                     >
-                      📌 Save Existing Items to {primaryTerminalObj.name}
+                      Enable Terminal-wise Separation
                     </button>
-                  )}
-                </div>
+                  </div>
+                )}
 
                 <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                   <span style={{ fontSize: "12px", fontWeight: "800", color: "#3730a3" }}>
                     🖥️ View by Terminal:
                   </span>
+                  {terminalsList.map((t) => {
+                    const tCount = filterProductsForCatalog(products, {
+                      inventoryMode: shopInventoryMode,
+                      terminalId: t.id,
+                      floorId: t.floorId,
+                      primaryTerminalId: primaryTerminalObj?.id || null,
+                    }).length;
+                    const isSelected = inventoryTerminalFilter === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => handleSelectActiveTerminal(t)}
+                        style={{
+                          padding: "5px 12px",
+                          borderRadius: "8px",
+                          border: "1px solid " + (isSelected ? "#0f172a" : "#cbd5e1"),
+                          backgroundColor: isSelected ? "#0f172a" : "#ffffff",
+                          color: isSelected ? "#ffffff" : "#334155",
+                          fontSize: "12px",
+                          fontWeight: "700",
+                          cursor: "pointer"
+                        }}
+                      >
+                        {t.name} ({t.floorName}) • {tCount}
+                      </button>
+                    );
+                  })}
                   <button
                     type="button"
                     onClick={() => setInventoryTerminalFilter("all")}
@@ -5570,33 +5293,6 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                   >
                     All Items ({products.length})
                   </button>
-                  {terminalsList.map((t) => {
-                    const tCount = filterProductsForCatalog(products, {
-                      inventoryMode: shopInventoryMode,
-                      terminalId: t.id,
-                      floorId: t.floorId,
-                      primaryTerminalId: primaryTerminalObj?.id || null,
-                    }).length;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => setInventoryTerminalFilter(t.id)}
-                        style={{
-                          padding: "5px 12px",
-                          borderRadius: "8px",
-                          border: "1px solid " + (inventoryTerminalFilter === t.id ? "#2563eb" : "#cbd5e1"),
-                          backgroundColor: inventoryTerminalFilter === t.id ? "#2563eb" : "#ffffff",
-                          color: inventoryTerminalFilter === t.id ? "#ffffff" : "#334155",
-                          fontSize: "12px",
-                          fontWeight: "700",
-                          cursor: "pointer"
-                        }}
-                      >
-                        {t.name} ({t.floorName}) • {tCount}
-                      </button>
-                    );
-                  })}
                 </div>
               </div>
             )}
@@ -5642,21 +5338,21 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                 ))}
               </div>
             )}
-            {products.length === 0 ? (
+            {filteredInventoryItems.length === 0 ? (
               <div style={styles.centerBox}>
-                No {isRestaurant ? "food items" : isGlobalMode ? "global products" : "local products"} found. Click above to add your first item!
+                {inventoryTerminalFilter !== "all" ? (
+                  <>
+                    No {isRestaurant ? "food items" : isGlobalMode ? "global products" : "local products"} assigned to{" "}
+                    <strong>{terminalsList.find((t) => t.id === inventoryTerminalFilter)?.name || "this terminal"}</strong> yet. Click{" "}
+                    <strong>+ Add New {isRestaurant ? "Food" : "Item"}</strong> above to add items exclusively for this terminal!
+                  </>
+                ) : (
+                  <>No {isRestaurant ? "food items" : isGlobalMode ? "global products" : "local products"} found. Click above to add your first item!</>
+                )}
               </div>
             ) : (
               <div style={styles.productGrid}>
-                {filterProductsForCatalog(products, {
-                  inventoryMode: shopInventoryMode,
-                  terminalId: inventoryTerminalFilter !== "all" ? inventoryTerminalFilter : null,
-                  floorId:
-                    inventoryTerminalFilter !== "all"
-                      ? terminalsList.find((t) => t.id === inventoryTerminalFilter)?.floorId || null
-                      : inventoryFloorFilter,
-                  primaryTerminalId: primaryTerminalObj?.id || null,
-                }).map((item) => (
+                {filteredInventoryItems.map((item) => (
                   <div 
                     key={item.id} 
                     style={{ ...styles.productCard, cursor: "pointer" }}
@@ -5683,6 +5379,10 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                         <div style={{ fontSize: "10.5px", color: "#15803d", fontWeight: "700", backgroundColor: "#f0fdf4", padding: "2px 7px", borderRadius: "6px", display: "inline-block", marginTop: "3px" }}>
                           🖥️ {item.terminalName || terminalsList.find((t) => t.id === item.terminalId)?.name || "Terminal"}
                           {item.floorName && item.floorName !== "All Floors" ? ` • ${item.floorName}` : ""}
+                        </div>
+                      ) : item.terminalId === "all" && terminalsList.length > 1 ? (
+                        <div style={{ fontSize: "10.5px", color: "#b45309", fontWeight: "700", backgroundColor: "#fffbeb", padding: "2px 7px", borderRadius: "6px", display: "inline-block", marginTop: "3px", border: "1px solid #fde68a" }}>
+                          🌐 Shared (All Terminals)
                         </div>
                       ) : shopInventoryMode === INVENTORY_MODES.FLOOR_WISE && item.floorId && item.floorId !== "all" ? (
                         <div style={{ fontSize: "10.5px", color: "#4338ca", fontWeight: "700", backgroundColor: "#eef2ff", padding: "2px 7px", borderRadius: "6px", display: "inline-block", marginTop: "3px" }}>
@@ -9094,97 +8794,6 @@ const styles = {
     margin: 0,
     fontWeight: "500"
   },
-  statsTimeframePill: {
-    display: "flex",
-    backgroundColor: "#e2e8f0",
-    borderRadius: "20px",
-    padding: "2px",
-    gap: "2px"
-  },
-  statsTimeframeBtn: {
-    border: "none",
-    padding: "4px 10px",
-    borderRadius: "16px",
-    fontSize: "11px",
-    cursor: "pointer",
-    transition: "all 0.15s ease"
-  },
-  salesStatsCardsGrid: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))",
-    gap: "10px",
-    width: "100%",
-    boxSizing: "border-box"
-  },
-  salesStatCard: {
-    backgroundColor: "#ffffff",
-    border: "1px solid #e2e8f0",
-    borderRadius: "12px",
-    padding: "9px 12px",
-    boxShadow: "0 1px 3px rgba(0, 0, 0, 0.04), 0 1px 2px rgba(0, 0, 0, 0.02)",
-    display: "flex",
-    flexDirection: "column",
-    boxSizing: "border-box",
-    minWidth: 0
-  },
-  statCardHeader: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: "4px"
-  },
-  statCardIconCircle: {
-    width: "28px",
-    height: "28px",
-    borderRadius: "50%",
-    backgroundColor: "#0d9488",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    flexShrink: 0
-  },
-  statCardTitle: {
-    fontSize: "11.5px",
-    fontWeight: "600",
-    color: "#64748b",
-    whiteSpace: "nowrap",
-    overflow: "hidden",
-    textOverflow: "ellipsis"
-  },
-  statCardThreeDots: {
-    fontSize: "14px",
-    color: "#94a3b8",
-    cursor: "pointer",
-    fontWeight: "800",
-    lineHeight: 1,
-    padding: "0 2px"
-  },
-  statCardValue: {
-    fontSize: "17px",
-    fontWeight: "800",
-    color: "#0f172a",
-    margin: "0 0 3px 0",
-    letterSpacing: "-0.4px",
-    whiteSpace: "nowrap",
-    overflow: "hidden",
-    textOverflow: "ellipsis"
-  },
-  statCardSubtext: {
-    fontSize: "10px",
-    fontWeight: "600",
-    color: "#10b981",
-    display: "flex",
-    alignItems: "center",
-    gap: "3px",
-    whiteSpace: "nowrap",
-    overflow: "hidden",
-    textOverflow: "ellipsis"
-  },
-  statCardArrowUp: {
-    fontSize: "10.5px",
-    fontWeight: "800"
-  },
-
   posLayout: { 
     display: "flex", 
     flexDirection: "row", 
@@ -9260,60 +8869,6 @@ const styles = {
   posCheckoutBtn: { width: "100%", padding: "16px", backgroundColor: "#2563eb", color: "#fff", border: "none", borderRadius: "12px", fontWeight: "800", fontSize: "16px", cursor: "pointer", textAlign: "center", boxShadow: "0 4px 14px rgba(37, 99, 235, 0.28)" },
 
   posRightPane: { flex: 1, backgroundColor: "#f8fafc", padding: "20px 24px", height: "100%", maxHeight: "100%", overflowY: "auto", display: "flex", flexDirection: "column", boxSizing: "border-box", minWidth: 0 },
-  posCardQtyControl: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "center",
-    backgroundColor: "#fff7ed",
-    border: "1.5px solid #fed7aa",
-    borderRadius: "8px",
-    padding: "2px 8px",
-    width: "100%",
-    height: "33px",
-    boxSizing: "border-box"
-  },
-  posCardQtyBtn: {
-    border: "none",
-    background: "transparent",
-    fontWeight: "800",
-    color: "#fc8019",
-    cursor: "pointer",
-    fontSize: "17px",
-    padding: "0 6px",
-    lineHeight: "1",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center"
-  },
-  posCardQtyVal: {
-    fontSize: "13px",
-    fontWeight: "800",
-    color: "#1e293b"
-  },
-  inCartBadge: {
-    position: "absolute",
-    top: "8px",
-    right: "8px",
-    backgroundColor: "#dc2626",
-    color: "#ffffff",
-    minWidth: "28px",
-    height: "28px",
-    borderRadius: "14px",
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    fontSize: "13px",
-    fontWeight: "800",
-    boxShadow: "0 3px 8px rgba(220, 38, 38, 0.45), 0 1px 3px rgba(0, 0, 0, 0.25)",
-    border: "2px solid #ffffff",
-    padding: "0 4px",
-    boxSizing: "border-box",
-    lineHeight: "1",
-    zIndex: 2,
-    pointerEvents: "none",
-    userSelect: "none"
-  },
-
   sectionTitle: { fontSize: "18px", fontWeight: "800", color: "#0f172a", marginBottom: "14px" },
   categoryScroll: { display: "flex", gap: "10px", overflowX: "auto", paddingBottom: "10px", marginBottom: "16px", flexShrink: 0 },
   categoryCard: { padding: "8px 16px", borderRadius: "20px", cursor: "pointer", fontWeight: "700", fontSize: "13px", whiteSpace: "nowrap", border: "1px solid #e2e8f0", flexShrink: 0 },
@@ -9325,7 +8880,6 @@ const styles = {
   productDetails: { padding: "12px", display: "flex", flexDirection: "column", gap: "6px", flex: 1, justifyContent: "space-between" },
   productName: { fontSize: "14px", fontWeight: "700", color: "#1e293b", margin: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
   productCategory: { fontSize: "13px", color: "#64748b", margin: 0, fontWeight: "600" },
-  addBillBtn: { width: "100%", padding: "8px 10px", backgroundColor: "#fff7ed", color: "#fc8019", border: "1px solid #fed7aa", borderRadius: "8px", fontWeight: "700", cursor: "pointer", fontSize: "12px", textAlign: "center", boxSizing: "border-box" },
   
   floatingBar: { position: "fixed", bottom: "20px", left: "50%", transform: "translateX(-50%)", backgroundColor: "#fc8019", color: "#fff", padding: "12px 24px", borderRadius: "30px", display: "flex", justifyContent: "space-between", alignItems: "center", width: "90%", maxWidth: "500px", boxShadow: "0 10px 25px rgba(252, 128, 25, 0.4)", cursor: "pointer", zIndex: 999, boxSizing: "border-box" },
   editCardBtn: { flex: 1, padding: "6px", backgroundColor: "#e0e7ff", color: "#4f46e5", border: "none", borderRadius: "6px", fontWeight: "700", cursor: "pointer", fontSize: "11px", textAlign: "center" },

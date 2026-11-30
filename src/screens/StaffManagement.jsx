@@ -1,9 +1,50 @@
 import { useState, useEffect, useMemo } from "react";
-import { collection, onSnapshot, doc, setDoc, deleteDoc, serverTimestamp, getDoc, updateDoc } from "firebase/firestore";
+import { collection, onSnapshot, doc, setDoc, deleteDoc, serverTimestamp, getDoc, updateDoc, getDocs, query, where } from "firebase/firestore";
 import { db, auth } from "../utils/firebase";
 import { hashPassword } from "../utils/cryptoUtils";
+import {
+  DEFAULT_ROLE_PERMISSIONS,
+  FINANCE_PERMISSION_KEYS,
+  ROLE_IDS,
+  resolveEffectivePermissions,
+} from "../utils/authSession";
+import { appendFinanceAuditLog, formatDateTime } from "../utils/financeService";
+
+const FINANCE_AND_POS_ROLES = [
+  {
+    id: ROLE_IDS.FINANCE_MANAGER,
+    label: "Finance Manager",
+    icon: "💼",
+    badge: "Finance Manager",
+    color: "#0f766e",
+    bgColor: "#ccfbf1",
+    desc: "Full financial dashboard, P&L, expense approvals, supplier payments, budgets & reports",
+    portalPath: "/finance",
+  },
+  {
+    id: ROLE_IDS.ACCOUNTANT,
+    label: "Accountant",
+    icon: "🧮",
+    badge: "Accountant",
+    color: "#1d4ed8",
+    bgColor: "#dbeafe",
+    desc: "Records income/expenses, payments, reconciles accounts & views assigned reports",
+    portalPath: "/accountant",
+  },
+  {
+    id: ROLE_IDS.CASHIER,
+    label: "Cashier",
+    icon: "🧾",
+    badge: "Cashier",
+    color: "#7c3aed",
+    bgColor: "#ede9fe",
+    desc: "POS counter billing, cash drawer sessions & customer checkout",
+    portalPath: "/dashboard",
+  },
+];
 
 const ROLE_OPTIONS = [
+  ...FINANCE_AND_POS_ROLES,
   {
     id: "waiter",
     label: "Waiter / Captain",
@@ -37,7 +78,7 @@ const ROLE_OPTIONS = [
   {
     id: "employee",
     label: "General Staff / Counter",
-    icon: "💼",
+    icon: "🧑‍💼",
     badge: "Staff",
     color: "#4f46e5",
     bgColor: "#ede9fe",
@@ -47,6 +88,7 @@ const ROLE_OPTIONS = [
 ];
 
 const MEDICAL_ROLE_OPTIONS = [
+  ...FINANCE_AND_POS_ROLES,
   {
     id: "pharmacist",
     label: "Pharmacist",
@@ -85,12 +127,11 @@ export default function StaffManagement({ onBack }) {
   const activeRoles = useMemo(() => (isMedical ? MEDICAL_ROLE_OPTIONS : ROLE_OPTIONS), [isMedical]);
 
   const [staffList, setStaffList] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => Boolean(auth.currentUser?.uid || localStorage.getItem("uid")));
 
   // Form states
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
-  const [editId, setEditId] = useState(null);
 
   const [name, setName] = useState("");
   const [mobile, setMobile] = useState("");
@@ -99,8 +140,15 @@ export default function StaffManagement({ onBack }) {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [accountStatus, setAccountStatus] = useState("active"); // "active" | "inactive"
+  const [approvalStatus, setApprovalStatus] = useState("approved"); // "approved" | "pending" | "rejected"
+  const [approvalLimit, setApprovalLimit] = useState("50000");
+  const [customPermissions, setCustomPermissions] = useState(() => ({ ...DEFAULT_ROLE_PERMISSIONS.finance_manager }));
+  const [authorizedTerminals, setAuthorizedTerminals] = useState(["all"]);
+  const [terminalsList, setTerminalsList] = useState([]);
+  const [activityModalStaff, setActivityModalStaff] = useState(null);
+  const [activityLogs, setActivityLogs] = useState([]);
+  const [activityLoading, setActivityLoading] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [statusMsg, setStatusMsg] = useState("");
 
   // Credentials Share Modal
   const [createdStaffModal, setCreatedStaffModal] = useState(null);
@@ -282,7 +330,6 @@ export default function StaffManagement({ onBack }) {
 
   useEffect(() => {
     if (!currentUid) {
-      setLoading(false);
       return;
     }
 
@@ -316,7 +363,10 @@ export default function StaffManagement({ onBack }) {
 
   const generateAutoStaffId = (role = selectedRole) => {
     let prefix = "EMP";
-    if (role === "waiter") prefix = "WTR";
+    if (role === ROLE_IDS.FINANCE_MANAGER) prefix = "FIN";
+    else if (role === ROLE_IDS.ACCOUNTANT) prefix = "ACC";
+    else if (role === ROLE_IDS.CASHIER) prefix = "CSH";
+    else if (role === "waiter") prefix = "WTR";
     else if (role === "kitchen") prefix = "KIT";
     else if (role === "delivery") prefix = "DEL";
     else if (role === "pharmacist") prefix = "PHARM";
@@ -327,9 +377,16 @@ export default function StaffManagement({ onBack }) {
     return `${prefix}-${num}`;
   };
 
+  useEffect(() => {
+    if (!currentUid) return undefined;
+    const unsubTerms = onSnapshot(collection(db, "users", currentUid, "terminals"), (snap) => {
+      setTerminalsList(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    });
+    return () => unsubTerms();
+  }, [currentUid]);
+
   const handleOpenAddModal = () => {
     setIsEditing(false);
-    setEditId(null);
     setName("");
     setMobile("");
     const initialRole = isMedical ? "pharmacist" : "waiter";
@@ -338,21 +395,31 @@ export default function StaffManagement({ onBack }) {
     setPassword(generateRandomPassword());
     setShowPassword(false);
     setAccountStatus("active");
-    setStatusMsg("");
+    setApprovalStatus("approved");
+    setApprovalLimit("50000");
+    setCustomPermissions(resolveEffectivePermissions(initialRole));
+    setAuthorizedTerminals(["all"]);
     setIsModalOpen(true);
   };
 
   const handleOpenEditModal = (staff) => {
     setIsEditing(true);
-    setEditId(staff.id || staff.staffId);
     setName(staff.name || "");
     setMobile(staff.mobile || staff.phone || "");
-    setSelectedRole(staff.role || (isMedical ? "pharmacist" : "waiter"));
+    const roleVal = staff.role || (isMedical ? "pharmacist" : "waiter");
+    setSelectedRole(roleVal);
     setStaffId(staff.staffId || staff.id);
     setPassword("");
     setShowPassword(false);
     setAccountStatus(staff.status || (staff.isActive !== false ? "active" : "inactive"));
-    setStatusMsg("");
+    setApprovalStatus(staff.approvalStatus || "approved");
+    setApprovalLimit(String(staff.approvalLimit ?? (roleVal === ROLE_IDS.FINANCE_MANAGER ? 50000 : 0)));
+    setCustomPermissions(resolveEffectivePermissions(roleVal, staff.permissions));
+    setAuthorizedTerminals(
+      Array.isArray(staff.authorizedTerminalIds) && staff.authorizedTerminalIds.length > 0
+        ? staff.authorizedTerminalIds
+        : ["all"]
+    );
     setIsModalOpen(true);
   };
 
@@ -373,11 +440,12 @@ export default function StaffManagement({ onBack }) {
     }
 
     setSaving(true);
-    setStatusMsg("");
 
     try {
       const cleanStaffId = staffId.trim().toUpperCase();
       const isActiveBool = accountStatus === "active";
+      const isFinanceRole =
+        selectedRole === ROLE_IDS.FINANCE_MANAGER || selectedRole === ROLE_IDS.ACCOUNTANT;
 
       const staffPayload = {
         staffId: cleanStaffId,
@@ -388,6 +456,10 @@ export default function StaffManagement({ onBack }) {
         role: selectedRole,
         status: accountStatus,
         isActive: isActiveBool,
+        approvalStatus: isFinanceRole ? approvalStatus : "approved",
+        approvalLimit: isFinanceRole ? Number(approvalLimit || 0) : 0,
+        permissions: isFinanceRole ? customPermissions : null,
+        authorizedTerminalIds: authorizedTerminals.length > 0 ? authorizedTerminals : ["all"],
         masterUid: currentUid,
         ownerUid: currentUid,
         userId: currentUid,
@@ -411,6 +483,24 @@ export default function StaffManagement({ onBack }) {
       // 2. Save / Mirror to root 'staffs' collection for quick Staff Login lookup
       await setDoc(doc(db, "staffs", cleanStaffId), staffPayload, { merge: true });
 
+      if (isFinanceRole) {
+        await appendFinanceAuditLog(db, currentUid, {
+          action: "role_permission_change",
+          entityType: "staff_account",
+          entityId: cleanStaffId,
+          reference: cleanStaffId,
+          summary: `${isEditing ? "Updated" : "Created"} ${selectedRole} account "${name.trim()}" (${accountStatus}, ${approvalStatus})`,
+          newValues: {
+            role: selectedRole,
+            status: accountStatus,
+            approvalStatus,
+            approvalLimit: staffPayload.approvalLimit,
+            authorizedTerminalIds: staffPayload.authorizedTerminalIds,
+          },
+          actorContext: { actorId: "OWNER", actorName: "Store Owner", role: ROLE_IDS.OWNER },
+        });
+      }
+
       setIsModalOpen(false);
       setSaving(false);
 
@@ -426,6 +516,52 @@ export default function StaffManagement({ onBack }) {
       console.error("Error saving staff:", err);
       setSaving(false);
       alert("Failed to save staff account: " + err.message);
+    }
+  };
+
+  const handleSetApprovalStatus = async (staff, nextApproval) => {
+    if (!currentUid) return;
+    const sId = staff.id || staff.staffId;
+    if (!window.confirm(`Set access approval for "${staff.name}" (${sId}) to ${nextApproval.toUpperCase()}?`)) return;
+    try {
+      const updateData = { approvalStatus: nextApproval, updatedAt: serverTimestamp() };
+      await updateDoc(doc(db, "users", currentUid, "staffs", sId), updateData);
+      try {
+        await updateDoc(doc(db, "staffs", sId), updateData);
+      } catch (mirrorErr) {
+        console.warn("Mirror approval notice:", mirrorErr);
+      }
+      await appendFinanceAuditLog(db, currentUid, {
+        action: nextApproval === "approved" ? "approve" : "reject",
+        entityType: "staff_access",
+        entityId: sId,
+        reference: sId,
+        summary: `Admin set ${staff.role} "${staff.name}" access approval to ${nextApproval}`,
+        actorContext: { actorId: "OWNER", actorName: "Store Owner", role: ROLE_IDS.OWNER },
+      });
+    } catch (err) {
+      alert("Error updating approval status: " + err.message);
+    }
+  };
+
+  const handleOpenActivityLogs = async (staff) => {
+    if (!currentUid) return;
+    const sId = staff.id || staff.staffId;
+    setActivityModalStaff(staff);
+    setActivityLoading(true);
+    try {
+      const snap = await getDocs(
+        query(collection(db, "users", currentUid, "finance_audit_logs"), where("actorId", "==", sId))
+      );
+      const list = snap.docs
+        .map((d) => ({ id: d.id, ...d.data() }))
+        .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+      setActivityLogs(list);
+    } catch (err) {
+      console.warn("Could not load activity logs:", err);
+      setActivityLogs([]);
+    } finally {
+      setActivityLoading(false);
     }
   };
 
@@ -475,7 +611,9 @@ export default function StaffManagement({ onBack }) {
 
   const copyCredentials = (sId, sPwd, sRole) => {
     let portalName = "store web portal";
-    if (sRole === "pharmacist") portalName = "Pharmacy POS portal (/pharmacist)";
+    if (sRole === ROLE_IDS.FINANCE_MANAGER) portalName = "Finance Manager portal (/finance)";
+    else if (sRole === ROLE_IDS.ACCOUNTANT) portalName = "Accountant portal (/accountant)";
+    else if (sRole === "pharmacist") portalName = "Pharmacy POS portal (/pharmacist)";
     else if (sRole === "ward_incharge") portalName = "Hospital Ward portal (/ward)";
     else if (sRole === "lab_technician") portalName = "Diagnostic Lab portal (/lab)";
     else if (sRole === "waiter") portalName = "Waiter ordering portal (/waiter)";
@@ -703,23 +841,70 @@ export default function StaffManagement({ onBack }) {
                         <span style={{ color: "#64748b", fontSize: "13px" }}>{s.mobile || s.phone || "—"}</span>
                       </td>
                       <td style={styles.td}>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleStaffActive(s)}
-                          style={{
-                            padding: "4px 8px",
-                            borderRadius: "6px",
-                            border: "none",
-                            fontSize: "11px",
-                            fontWeight: "700",
-                            cursor: "pointer",
-                            backgroundColor: isAct ? "#dcfce7" : "#fee2e2",
-                            color: isAct ? "#166534" : "#991b1b",
-                          }}
-                          title={isAct ? "Click to deactivate" : "Click to activate"}
-                        >
-                          {isAct ? "🟢 Active" : "⏸️ Inactive"}
-                        </button>
+                        <div style={{ display: "flex", flexDirection: "column", gap: "4px", alignItems: "flex-start" }}>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleStaffActive(s)}
+                            style={{
+                              padding: "4px 8px",
+                              borderRadius: "6px",
+                              border: "none",
+                              fontSize: "11px",
+                              fontWeight: "700",
+                              cursor: "pointer",
+                              backgroundColor: isAct ? "#dcfce7" : "#fee2e2",
+                              color: isAct ? "#166534" : "#991b1b",
+                            }}
+                            title={isAct ? "Click to deactivate" : "Click to activate"}
+                          >
+                            {isAct ? "🟢 Active" : "⏸️ Inactive"}
+                          </button>
+                          {(s.role === ROLE_IDS.FINANCE_MANAGER || s.role === ROLE_IDS.ACCOUNTANT) && (
+                            <div style={{ display: "flex", gap: "4px", alignItems: "center", flexWrap: "wrap" }}>
+                              <span
+                                style={{
+                                  fontSize: "10px",
+                                  fontWeight: "800",
+                                  padding: "2px 6px",
+                                  borderRadius: "6px",
+                                  backgroundColor:
+                                    s.approvalStatus === "rejected"
+                                      ? "#fee2e2"
+                                      : s.approvalStatus === "pending"
+                                      ? "#fef3c7"
+                                      : "#dbeafe",
+                                  color:
+                                    s.approvalStatus === "rejected"
+                                      ? "#b91c1c"
+                                      : s.approvalStatus === "pending"
+                                      ? "#b45309"
+                                      : "#1d4ed8",
+                                  textTransform: "uppercase",
+                                }}
+                              >
+                                {s.approvalStatus || "approved"}
+                              </span>
+                              {s.approvalStatus !== "approved" && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetApprovalStatus(s, "approved")}
+                                  style={{ padding: "2px 6px", fontSize: "10px", fontWeight: "700", border: "none", borderRadius: "5px", backgroundColor: "#16a34a", color: "#fff", cursor: "pointer" }}
+                                >
+                                  ✓ Approve
+                                </button>
+                              )}
+                              {s.approvalStatus !== "rejected" && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetApprovalStatus(s, "rejected")}
+                                  style={{ padding: "2px 6px", fontSize: "10px", fontWeight: "700", border: "none", borderRadius: "5px", backgroundColor: "#ef4444", color: "#fff", cursor: "pointer" }}
+                                >
+                                  ✕ Reject
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       </td>
                       <td style={styles.td}>
                         <span style={{ fontSize: "12px", color: "#64748b" }}>{createdDateStr}</span>
@@ -756,11 +941,30 @@ export default function StaffManagement({ onBack }) {
                               Portal ↗
                             </a>
                           )}
+                          {(s.role === ROLE_IDS.FINANCE_MANAGER || s.role === ROLE_IDS.ACCOUNTANT) && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenActivityLogs(s)}
+                              style={{
+                                padding: "6px 8px",
+                                backgroundColor: "#eef2ff",
+                                color: "#4338ca",
+                                border: "none",
+                                borderRadius: "6px",
+                                fontSize: "11px",
+                                fontWeight: "700",
+                                cursor: "pointer",
+                              }}
+                              title="View Finance Activity Logs"
+                            >
+                              🛡️ Logs
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleOpenEditModal(s)}
                             style={styles.editBtn}
-                            title="Edit Staff"
+                            title="Edit Staff / Reset Password"
                           >
                             ✏️ Edit
                           </button>
@@ -1066,6 +1270,8 @@ export default function StaffManagement({ onBack }) {
                         key={r.id}
                         onClick={() => {
                           setSelectedRole(r.id);
+                          setCustomPermissions(resolveEffectivePermissions(r.id));
+                          if (r.id === ROLE_IDS.FINANCE_MANAGER) setApprovalLimit("50000");
                           if (!isEditing) {
                             setStaffId(generateAutoStaffId(r.id));
                           }
@@ -1098,6 +1304,89 @@ export default function StaffManagement({ onBack }) {
                   <option value="inactive">⏸️ Inactive (Login Blocked)</option>
                 </select>
               </div>
+
+              {(selectedRole === ROLE_IDS.FINANCE_MANAGER || selectedRole === ROLE_IDS.ACCOUNTANT) && (
+                <div style={{ padding: "12px", borderRadius: "10px", backgroundColor: "#f8fafc", border: "1.5px solid #cbd5e1", display: "flex", flexDirection: "column", gap: "10px" }}>
+                  <div style={{ fontWeight: "800", fontSize: "12.5px", color: "#0f172a" }}>
+                    🛡️ Finance Access Control &amp; Granular Permissions
+                  </div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                    <div>
+                      <label style={styles.fieldLabel}>Access Approval Status</label>
+                      <select
+                        value={approvalStatus}
+                        onChange={(e) => setApprovalStatus(e.target.value)}
+                        style={styles.modalInput}
+                      >
+                        <option value="approved">✅ Approved</option>
+                        <option value="pending">⏳ Pending Approval</option>
+                        <option value="rejected">❌ Rejected</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style={styles.fieldLabel}>Expense Approval Limit (₹, 0 = Unlimited)</label>
+                      <input
+                        type="number"
+                        min="0"
+                        value={approvalLimit}
+                        onChange={(e) => setApprovalLimit(e.target.value)}
+                        style={styles.modalInput}
+                      />
+                    </div>
+                  </div>
+
+                  {terminalsList.length > 0 && (
+                    <div>
+                      <label style={styles.fieldLabel}>Authorized Terminals</label>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                        <label style={{ fontSize: "11.5px", fontWeight: "700", display: "flex", alignItems: "center", gap: "4px", padding: "4px 8px", borderRadius: "6px", backgroundColor: "#fff", border: "1px solid #cbd5e1" }}>
+                          <input
+                            type="checkbox"
+                            checked={authorizedTerminals.includes("all")}
+                            onChange={(e) => setAuthorizedTerminals(e.target.checked ? ["all"] : terminalsList.map((t) => t.id))}
+                          />
+                          All Terminals
+                        </label>
+                        {!authorizedTerminals.includes("all") &&
+                          terminalsList.map((t) => (
+                            <label key={t.id} style={{ fontSize: "11.5px", fontWeight: "600", display: "flex", alignItems: "center", gap: "4px", padding: "4px 8px", borderRadius: "6px", backgroundColor: "#fff", border: "1px solid #cbd5e1" }}>
+                              <input
+                                type="checkbox"
+                                checked={authorizedTerminals.includes(t.id)}
+                                onChange={(e) => {
+                                  if (e.target.checked) setAuthorizedTerminals((prev) => [...prev, t.id]);
+                                  else setAuthorizedTerminals((prev) => prev.filter((id) => id !== t.id));
+                                }}
+                              />
+                              {t.name}
+                            </label>
+                          ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <label style={styles.fieldLabel}>Assigned Finance Permissions</label>
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px", maxHeight: "150px", overflowY: "auto", padding: "4px" }}>
+                      {FINANCE_PERMISSION_KEYS.map((perm) => (
+                        <label key={perm.key} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11.5px", color: "#334155", cursor: "pointer" }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(customPermissions?.[perm.key])}
+                            onChange={(e) =>
+                              setCustomPermissions((prev) => ({
+                                ...prev,
+                                [perm.key]: e.target.checked,
+                              }))
+                            }
+                          />
+                          <span>{perm.label}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Name */}
               <div>
@@ -1259,6 +1548,43 @@ export default function StaffManagement({ onBack }) {
                 Done
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* FINANCE ACTIVITY LOGS MODAL */}
+      {activityModalStaff && (
+        <div style={styles.modalOverlay} onClick={() => setActivityModalStaff(null)}>
+          <div style={{ ...styles.modalBox, maxWidth: "620px" }} onClick={(e) => e.stopPropagation()}>
+            <div style={styles.modalHeader}>
+              <h3 style={{ margin: 0, fontSize: "17px", fontWeight: "800", color: "#0f172a" }}>
+                🛡️ Activity Logs — {activityModalStaff.name} ({activityModalStaff.staffId || activityModalStaff.id})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setActivityModalStaff(null)}
+                style={{ background: "transparent", border: "none", fontSize: "18px", cursor: "pointer", color: "#64748b" }}
+              >
+                ✕
+              </button>
+            </div>
+            {activityLoading ? (
+              <div style={{ padding: "24px", textAlign: "center", color: "#64748b" }}>Loading activity logs...</div>
+            ) : activityLogs.length === 0 ? (
+              <div style={{ padding: "24px", textAlign: "center", color: "#94a3b8" }}>No financial actions logged for this staff member yet.</div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: "8px", maxHeight: "380px", overflowY: "auto" }}>
+                {activityLogs.map((log) => (
+                  <div key={log.id} style={{ padding: "10px 12px", borderRadius: "10px", backgroundColor: "#f8fafc", border: "1px solid #e2e8f0" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", fontWeight: "800" }}>
+                      <span style={{ textTransform: "uppercase", color: "#4338ca" }}>{log.action} • {log.entityType}</span>
+                      <span style={{ color: "#64748b", fontWeight: "600" }}>{formatDateTime(log.createdAtMs || log.createdAt)}</span>
+                    </div>
+                    <div style={{ fontSize: "12.5px", color: "#1e293b", marginTop: "3px" }}>{log.summary}</div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

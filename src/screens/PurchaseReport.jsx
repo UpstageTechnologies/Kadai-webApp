@@ -13,6 +13,7 @@ import { db, auth } from "../utils/firebase";
 import { getGroceryImage, GROCERY_IMAGE_PRESETS } from "../utils/groceryImages";
 import { formatRawStockDisplay, calculatePortionYieldAndShortage } from "../utils/recipeStockService";
 import { logWasteRecord } from "../utils/wasteService";
+import { itemMatchesTerminal } from "../utils/terminalService";
 
 // Dummy starter item names to filter out and purge
 const DUMMY_STARTER_NAMES = new Set([
@@ -97,6 +98,10 @@ export default function PurchaseReport({
   activeBranchName: propActiveBranchName,
   branchesList: propBranchesList = [],
   onSelectBranch,
+  activeTerminal = null,
+  terminalsList = [],
+  primaryTerminalId = null,
+  onSelectTerminal,
   onBack
 }) {
   // Unified single Shop Inventory mode ("restaurent groceries & food incredients intha option vendam ella stockkum shopinventorylaye add aagattum")
@@ -112,6 +117,34 @@ export default function PurchaseReport({
 
   const currentUid = auth.currentUser?.uid || localStorage.getItem("uid") || "";
   const storeName = userProfile.storeName || "Upstage Kadai";
+
+  const resolvedPrimaryTerminalId = useMemo(
+    () =>
+      primaryTerminalId ||
+      terminalsList.find((t) => t.isPrimary === true || t.id === "terminal_1")?.id ||
+      terminalsList[0]?.id ||
+      null,
+    [primaryTerminalId, terminalsList]
+  );
+
+  // Terminal Isolation State (Derived from active POS Terminal with instant reset on terminal switch)
+  const baseActiveTermId = activeTerminal?.id || "";
+  const [terminalOverride, setTerminalOverride] = useState({ baseId: baseActiveTermId, value: null });
+  const internalTerminalId =
+    (terminalOverride.baseId === baseActiveTermId ? terminalOverride.value : null) ||
+    baseActiveTermId ||
+    (currentUid ? localStorage.getItem(`active_terminal_id_${currentUid}`) || "" : "") ||
+    resolvedPrimaryTerminalId ||
+    "all";
+
+  const setInternalTerminalId = (nextId) => {
+    setTerminalOverride({ baseId: baseActiveTermId, value: nextId });
+  };
+
+  const resolvedActiveTerminal = useMemo(() => {
+    if (!internalTerminalId || internalTerminalId === "all") return null;
+    return terminalsList.find((t) => t.id === internalTerminalId) || (activeTerminal?.id === internalTerminalId ? activeTerminal : null);
+  }, [internalTerminalId, terminalsList, activeTerminal]);
 
   // Synchronize branch from Dashboard prop or localStorage
   useEffect(() => {
@@ -169,6 +202,16 @@ export default function PurchaseReport({
     }
 
     return false;
+  };
+
+  // Strict combined Branch + Terminal isolation matcher
+  const itemMatchesScope = (item, targetBranchId = internalBranchId, targetTermId = internalTerminalId) => {
+    if (!itemMatchesBranch(item, targetBranchId)) return false;
+    if (terminalsList.length === 0) return true;
+    return itemMatchesTerminal(item, {
+      terminalId: targetTermId,
+      primaryTerminalId: resolvedPrimaryTerminalId,
+    });
   };
 
   // Data states
@@ -241,6 +284,7 @@ export default function PurchaseReport({
   const [editMinAlert, setEditMinAlert] = useState("5");
   const [editSupplier, setEditSupplier] = useState("");
   const [editImage, setEditImage] = useState("");
+  const [editTerminalId, setEditTerminalId] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Switch unit and sync smart input values
@@ -555,12 +599,14 @@ export default function PurchaseReport({
   // Combined available categories for dropdown
   const availableCategories = useMemo(() => {
     const set = new Set([...DEFAULT_SHOP_CATEGORIES, ...DEFAULT_RESTAURANT_CATEGORIES, ...customCategories]);
-    // Also include any categories from existing items
-    [...shopProductsList, ...rawMaterialsList].forEach((it) => {
-      if (it.category) set.add(it.category);
-    });
+    // Also include any categories from existing items in this terminal
+    [...shopProductsList, ...rawMaterialsList]
+      .filter((it) => itemMatchesScope(it))
+      .forEach((it) => {
+        if (it.category) set.add(it.category);
+      });
     return Array.from(set);
-  }, [customCategories, shopProductsList, rawMaterialsList]);
+  }, [customCategories, shopProductsList, rawMaterialsList, internalBranchId, internalTerminalId, branches, terminalsList, resolvedPrimaryTerminalId]);
 
   // Handle adding a brand new category from modal dropdown
   const handleAddNewCategory = async () => {
@@ -770,12 +816,24 @@ export default function PurchaseReport({
     setSavingPurchase(true);
 
     try {
-      // Resolve active branch for this purchase
+      // Resolve active branch & terminal for this purchase
       const activeB = branches.find((b) => b.id === internalBranchId) || branches.find((b) => b.isPrimary || b.id === "main_branch") || { id: "main_branch", name: "Main Branch" };
       const branchIdToSave = internalBranchId && internalBranchId !== "all" ? internalBranchId : activeB.id;
       const branchNameToSave = activeB.name || internalBranchName || "Main Branch";
 
-      // 1. Create Purchase record in Firestore tagged with branchId
+      const targetTermObj =
+        resolvedActiveTerminal ||
+        terminalsList.find((t) => t.id === resolvedPrimaryTerminalId) ||
+        terminalsList[0] ||
+        null;
+      const terminalIdToSave = targetTermObj?.id || null;
+      const terminalNameToSave = targetTermObj?.name || null;
+      const terminalCodeToSave = targetTermObj?.code || null;
+      const floorIdToSave = targetTermObj?.floorId || null;
+      const floorNameToSave = targetTermObj?.floorName || null;
+
+      const isCreditPurchase = String(formPaymentMode || "").toLowerCase() === "credit";
+      // 1. Create Purchase record in Firestore tagged with branchId & terminalId
       const purchaseData = {
         billNo: formBillNo.trim() || `PUR-${Date.now().toString().slice(-6)}`,
         invoiceId: formBillNo.trim() || `PUR-${Date.now().toString().slice(-6)}`,
@@ -788,6 +846,8 @@ export default function PurchaseReport({
         rate: rateNum,
         purchasePrice: rateNum,
         totalAmount: totalAmt,
+        paidAmount: isCreditPurchase ? 0 : totalAmt,
+        paymentStatus: isCreditPurchase ? "pending" : "paid",
         supplierName: formSupplier.trim() || "Market / Vendor",
         paymentMode: formPaymentMode,
         purchaseDate: formDate,
@@ -796,6 +856,15 @@ export default function PurchaseReport({
         notes: formNotes.trim(),
         branchId: branchIdToSave,
         branchName: branchNameToSave,
+        ...(terminalIdToSave
+          ? {
+              terminalId: terminalIdToSave,
+              terminalName: terminalNameToSave,
+              terminalCode: terminalCodeToSave,
+              floorId: floorIdToSave,
+              floorName: floorNameToSave,
+            }
+          : {}),
         createdAt: serverTimestamp(),
         recordedBy: userProfile.name || "Owner"
       };
@@ -811,6 +880,15 @@ export default function PurchaseReport({
         paymentMode: formPaymentMode,
         branchId: branchIdToSave,
         branchName: branchNameToSave,
+        ...(terminalIdToSave
+          ? {
+              terminalId: terminalIdToSave,
+              terminalName: terminalNameToSave,
+              terminalCode: terminalCodeToSave,
+              floorId: floorIdToSave,
+              floorName: floorNameToSave,
+            }
+          : {}),
         items: [
           {
             itemName: name,
@@ -824,12 +902,13 @@ export default function PurchaseReport({
         createdAt: serverTimestamp()
       });
 
-      // 2. Automatically update or create stock in Shop Inventory (users/{uid}/inventory) scoped to this branch
+      // 2. Automatically update or create stock in Shop Inventory (users/{uid}/inventory) scoped to this branch & terminal
       const invCol = isGlobalMode ? "global_inventory" : "inventory";
       
-      // Match existing items only within the SAME branch!
-      const branchShopProducts = shopProductsList.filter((p) => itemMatchesBranch(p, branchIdToSave));
-      const branchRawMaterials = rawMaterialsList.filter((r) => itemMatchesBranch(r, branchIdToSave));
+      // Match existing items only within the SAME branch AND SAME terminal!
+      const termMatchId = terminalIdToSave || internalTerminalId;
+      const branchShopProducts = shopProductsList.filter((p) => itemMatchesScope(p, branchIdToSave, termMatchId));
+      const branchRawMaterials = rawMaterialsList.filter((r) => itemMatchesScope(r, branchIdToSave, termMatchId));
 
       let existingProd = selectedExistingId ? branchShopProducts.find((p) => p.id === selectedExistingId) : null;
       if (!existingProd) {
@@ -856,6 +935,15 @@ export default function PurchaseReport({
           image: resolvedImage || existingProd.image || "",
           branchId: branchIdToSave,
           branchName: branchNameToSave,
+          ...(terminalIdToSave
+            ? {
+                terminalId: existingProd.terminalId || terminalIdToSave,
+                terminalName: existingProd.terminalName || terminalNameToSave,
+                terminalCode: existingProd.terminalCode || terminalCodeToSave,
+                floorId: existingProd.floorId || floorIdToSave,
+                floorName: existingProd.floorName || floorNameToSave,
+              }
+            : {}),
           updatedAt: serverTimestamp()
         });
 
@@ -871,6 +959,15 @@ export default function PurchaseReport({
             image: resolvedImage || existingProd.image || "",
             branchId: branchIdToSave,
             branchName: branchNameToSave,
+            ...(terminalIdToSave
+              ? {
+                  terminalId: existingProd.terminalId || terminalIdToSave,
+                  terminalName: existingProd.terminalName || terminalNameToSave,
+                  terminalCode: existingProd.terminalCode || terminalCodeToSave,
+                  floorId: existingProd.floorId || floorIdToSave,
+                  floorName: existingProd.floorName || floorNameToSave,
+                }
+              : {}),
             updatedAtMs: Date.now()
           });
         } catch (_) {}
@@ -891,6 +988,15 @@ export default function PurchaseReport({
           supplierName: formSupplier.trim() || "Vendor",
           branchId: branchIdToSave,
           branchName: branchNameToSave,
+          ...(terminalIdToSave
+            ? {
+                terminalId: terminalIdToSave,
+                terminalName: terminalNameToSave,
+                terminalCode: terminalCodeToSave,
+                floorId: floorIdToSave,
+                floorName: floorNameToSave,
+              }
+            : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp()
         });
@@ -909,6 +1015,15 @@ export default function PurchaseReport({
             supplierName: formSupplier.trim() || "Vendor",
             branchId: branchIdToSave,
             branchName: branchNameToSave,
+            ...(terminalIdToSave
+              ? {
+                  terminalId: terminalIdToSave,
+                  terminalName: terminalNameToSave,
+                  terminalCode: terminalCodeToSave,
+                  floorId: floorIdToSave,
+                  floorName: floorNameToSave,
+                }
+              : {}),
             createdAtMs: Date.now(),
             updatedAtMs: Date.now()
           });
@@ -917,7 +1032,7 @@ export default function PurchaseReport({
 
       setSavingPurchase(false);
       setShowAddModal(false);
-      alert(`✅ Purchase of ₹${totalAmt.toLocaleString("en-IN")} recorded successfully for "${branchNameToSave}"!\nStock for "${name}" increased by +${qtyNum} ${formUnit}.`);
+      alert(`✅ Purchase of ₹${totalAmt.toLocaleString("en-IN")} recorded successfully for "${terminalNameToSave || branchNameToSave}"!\nStock for "${name}" increased by +${qtyNum} ${formUnit}.`);
     } catch (err) {
       console.error("Save purchase error:", err);
       setSavingPurchase(false);
@@ -941,6 +1056,7 @@ export default function PurchaseReport({
     setEditMinAlert(String(item.minStockAlert || item.minAlertQuantity || 5));
     setEditSupplier(item.supplierName || item.latestSupplier || "");
     setEditImage(item.image || "");
+    setEditTerminalId(item.terminalId || resolvedActiveTerminal?.id || resolvedPrimaryTerminalId || "");
   };
 
   // Add category inline from Edit modal
@@ -986,6 +1102,21 @@ export default function PurchaseReport({
       const branchIdToSave = editingItem.branchId || (internalBranchId !== "all" ? internalBranchId : activeB.id);
       const branchNameToSave = editingItem.branchName || branches.find((b) => b.id === branchIdToSave)?.name || internalBranchName || "Main Branch";
 
+      const targetTermObj =
+        terminalsList.find((t) => t.id === (editTerminalId || editingItem.terminalId)) ||
+        resolvedActiveTerminal ||
+        terminalsList.find((t) => t.id === resolvedPrimaryTerminalId) ||
+        null;
+      const terminalFields = targetTermObj
+        ? {
+            terminalId: targetTermObj.id,
+            terminalName: targetTermObj.name || "Terminal",
+            terminalCode: targetTermObj.code || "",
+            floorId: targetTermObj.floorId || null,
+            floorName: targetTermObj.floorName || "",
+          }
+        : {};
+
       // Save directly to Shop Inventory
       const invCol = isGlobalMode ? "global_inventory" : "inventory";
       const invRef = doc(db, "users", currentUid, invCol, editingItem.id);
@@ -1005,6 +1136,7 @@ export default function PurchaseReport({
           image: resolvedImg,
           branchId: branchIdToSave,
           branchName: branchNameToSave,
+          ...terminalFields,
           updatedAt: serverTimestamp()
         });
       } catch (invErr) {
@@ -1024,6 +1156,7 @@ export default function PurchaseReport({
           image: resolvedImg,
           branchId: branchIdToSave,
           branchName: branchNameToSave,
+          ...terminalFields,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp()
         });
@@ -1044,6 +1177,7 @@ export default function PurchaseReport({
           image: resolvedImg,
           branchId: branchIdToSave,
           branchName: branchNameToSave,
+          ...terminalFields,
           updatedAtMs: Date.now()
         });
       } catch (_) {}
@@ -1105,10 +1239,10 @@ export default function PurchaseReport({
     }
   };
 
-  // Combine actual purchase records + stock valuation items for Table View (Branch Filtered)
+  // Combine actual purchase records + stock valuation items for Table View (Branch + Terminal Filtered)
   const combinedRecords = useMemo(() => {
-    const branchPurchases = purchasesList.filter((p) => itemMatchesBranch(p, internalBranchId));
-    const branchShopProducts = shopProductsList.filter((p) => itemMatchesBranch(p, internalBranchId));
+    const branchPurchases = purchasesList.filter((p) => itemMatchesScope(p));
+    const branchShopProducts = shopProductsList.filter((p) => itemMatchesScope(p));
 
     if (branchPurchases.length === 0) {
       return branchShopProducts.map((it) => {
@@ -1131,13 +1265,15 @@ export default function PurchaseReport({
           isStockOnHand: true,
           image: it.image,
           branchId: it.branchId,
-          branchName: it.branchName
+          branchName: it.branchName,
+          terminalId: it.terminalId || null,
+          terminalName: it.terminalName || null,
         };
       });
     }
 
     return branchPurchases;
-  }, [purchasesList, shopProductsList, internalBranchId, branches]);
+  }, [purchasesList, shopProductsList, internalBranchId, internalTerminalId, branches, terminalsList, resolvedPrimaryTerminalId]);
 
   // Filtered Invoices/Records based on search, date range, and payment mode
   const filteredRecords = useMemo(() => {
@@ -1180,19 +1316,23 @@ export default function PurchaseReport({
   }, [combinedRecords, searchQuery, dateFilter, customStartDate, customEndDate, paymentFilter]);
 
   // Aggregated Product/Stock Cards for the Card Grid View
-  // IMPORTANT: Single unified Shop Inventory (Branch Isolated & Zero dummy items!)
+  // IMPORTANT: Single unified Shop Inventory (Branch & Terminal Isolated + Zero dummy items!)
   const aggregatedCards = useMemo(() => {
-    const branchShopProducts = shopProductsList.filter((p) => itemMatchesBranch(p, internalBranchId));
-    const branchRawMaterials = rawMaterialsList.filter((r) => itemMatchesBranch(r, internalBranchId));
+    const branchShopProducts = shopProductsList.filter((p) => itemMatchesScope(p));
+    const branchRawMaterials = rawMaterialsList.filter((r) => itemMatchesScope(r));
     const baseItems = [...branchShopProducts, ...branchRawMaterials];
-    const branchPurchases = purchasesList.filter((p) => itemMatchesBranch(p, internalBranchId));
+    const branchPurchases = purchasesList.filter((p) => itemMatchesScope(p));
+    const scopedRecipes = terminalsList.length > 0
+      ? userRecipes.filter((r) => itemMatchesTerminal(r, { terminalId: internalTerminalId, primaryTerminalId: resolvedPrimaryTerminalId }))
+      : userRecipes;
     const cardsMap = new Map();
 
     baseItems.forEach((item) => {
       const name = (item.name || item.itemName || "").trim();
       if (!name) return;
       if (DUMMY_STARTER_NAMES.has(name.toLowerCase())) return; // Filter out dummy starter items!
-      const key = (internalBranchId === "all" ? `${item.branchId || "main"}_` : "") + name.toLowerCase();
+      const termPrefix = internalTerminalId === "all" ? `${item.terminalId || resolvedPrimaryTerminalId || "term1"}_` : "";
+      const key = (internalBranchId === "all" ? `${item.branchId || "main"}_` : "") + termPrefix + name.toLowerCase();
 
       if (!cardsMap.has(key)) {
         cardsMap.set(key, {
@@ -1209,6 +1349,8 @@ export default function PurchaseReport({
           packUnit: item.packUnit || null,
           branchId: item.branchId || internalBranchId,
           branchName: item.branchName || branches.find(b => b.id === (item.branchId || internalBranchId))?.name || internalBranchName,
+          terminalId: item.terminalId || (internalTerminalId !== "all" ? internalTerminalId : resolvedPrimaryTerminalId),
+          terminalName: item.terminalName || resolvedActiveTerminal?.name || "",
           totalPurchasedQty: 0,
           totalSpent: 0,
           suppliers: new Set(item.supplierName ? [item.supplierName] : []),
@@ -1223,7 +1365,8 @@ export default function PurchaseReport({
       if (!pName) return;
       if (DUMMY_STARTER_NAMES.has(pName.toLowerCase())) return;
 
-      const key = (internalBranchId === "all" ? `${p.branchId || "main"}_` : "") + pName.toLowerCase();
+      const termPrefix = internalTerminalId === "all" ? `${p.terminalId || resolvedPrimaryTerminalId || "term1"}_` : "";
+      const key = (internalBranchId === "all" ? `${p.branchId || "main"}_` : "") + termPrefix + pName.toLowerCase();
       let card = cardsMap.get(key);
       if (!card) {
         card = {
@@ -1238,6 +1381,8 @@ export default function PurchaseReport({
           minStockAlert: 5,
           branchId: p.branchId || internalBranchId,
           branchName: p.branchName || branches.find(b => b.id === (p.branchId || internalBranchId))?.name || internalBranchName,
+          terminalId: p.terminalId || (internalTerminalId !== "all" ? internalTerminalId : resolvedPrimaryTerminalId),
+          terminalName: p.terminalName || resolvedActiveTerminal?.name || "",
           totalPurchasedQty: 0,
           totalSpent: 0,
           suppliers: new Set(),
@@ -1258,9 +1403,9 @@ export default function PurchaseReport({
       const totalSpend = c.totalSpent > 0 ? c.totalSpent : Number((c.stockQuantity * c.costPerUnit).toFixed(2));
       const suppliersArr = Array.from(c.suppliers).filter(Boolean);
 
-      // Find if this ingredient is used in any recipe
-      const matchingRecipeIng = userRecipes
-        .flatMap((r) => (r.ingredients || []).map((ing) => ({ ...ing, dishName: r.dishName || r.name })))
+      // Find if this ingredient is used in any recipe in this terminal
+      const matchingRecipeIng = scopedRecipes
+        .flatMap((r) => (r.ingredients || []).map((ing) => ({ ...ing, dishName: r.dishName || r.name || r.productName })))
         .find((ing) => {
           const iName = (ing.name || "").toLowerCase().trim();
           const cardName = c.name.toLowerCase().trim();
@@ -1387,6 +1532,9 @@ export default function PurchaseReport({
     const sName = userProfile.storeName || userProfile.businessName || "Turf Cafe";
     const activeB = branches.find((b) => b.id === internalBranchId);
     const bName = internalBranchId === "all" ? "All Outlets Combined" : (activeB?.name || internalBranchName || userProfile.branchName || "");
+    const tLabel = terminalsList.length > 0
+      ? (internalTerminalId === "all" ? "All Terminals Combined" : (resolvedActiveTerminal?.name ? `${resolvedActiveTerminal.name}${resolvedActiveTerminal.floorName ? ` (${resolvedActiveTerminal.floorName})` : ""}` : ""))
+      : "";
     const phone = userProfile.phone || userProfile.phoneNumber || "";
     const gstin = userProfile.gstNumber || userProfile.gstin || "";
     const address = userProfile.address || "";
@@ -1614,7 +1762,7 @@ export default function PurchaseReport({
         <div class="header-box">
           <div>
             <div class="store-name">${sName}</div>
-            ${bName ? `<div class="store-branch">📍 ${bName}</div>` : ""}
+            ${bName ? `<div class="store-branch">📍 ${bName}${tLabel ? ` • 🖥️ ${tLabel}` : ""}</div>` : tLabel ? `<div class="store-branch">🖥️ ${tLabel}</div>` : ""}
             ${address ? `<div class="store-contact">${address}</div>` : ""}
             ${phone || gstin ? `<div class="store-contact">${phone ? `📞 ${phone}` : ""} ${gstin ? ` | GSTIN: ${gstin}` : ""}</div>` : ""}
           </div>
@@ -1748,6 +1896,20 @@ export default function PurchaseReport({
             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <span style={{ fontSize: "22px" }}>📊</span>
               <h1 style={styles.title}>Shop Inventory & Purchase Report</h1>
+              {resolvedActiveTerminal && (
+                <span style={{
+                  backgroundColor: "#f0fdf4",
+                  color: "#15803d",
+                  border: "1px solid #bbf7d0",
+                  padding: "3px 10px",
+                  borderRadius: "20px",
+                  fontSize: "12px",
+                  fontWeight: "800",
+                }}>
+                  🖥️ {resolvedActiveTerminal.name}
+                  {resolvedActiveTerminal.floorName ? ` • ${resolvedActiveTerminal.floorName}` : ""}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -1756,7 +1918,7 @@ export default function PurchaseReport({
         <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
           <button type="button" onClick={openNewPurchaseModal} style={styles.recordBtn}>
             <span style={{ fontSize: "15px" }}>➕</span>
-            <span>Record Purchase</span>
+            <span>{resolvedActiveTerminal ? `Record Purchase (${resolvedActiveTerminal.name})` : "Record Purchase"}</span>
           </button>
           <button type="button" onClick={handlePrint} style={styles.printBtn}>
             <span style={{ fontSize: "15px" }}>🖨️</span>
@@ -1768,6 +1930,74 @@ export default function PurchaseReport({
           </button>
         </div>
       </div>
+
+      {/* Active Terminal Switcher Strip (Strict Per-Terminal Purchase & Stock Isolation) */}
+      {terminalsList.length > 0 && (
+        <div className="no-print" style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "10px",
+          flexWrap: "wrap",
+          backgroundColor: "#f8fafc",
+          border: "1px solid #e2e8f0",
+          borderRadius: "12px",
+          padding: "10px 14px",
+          marginBottom: "16px",
+        }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <span style={{ fontSize: "12px", fontWeight: "800", color: "#0f172a" }}>
+              🖥️ Active Terminal Scope:
+            </span>
+            {terminalsList.map((t) => {
+              const isSelected = internalTerminalId === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setInternalTerminalId(t.id);
+                    if (onSelectTerminal) onSelectTerminal(t);
+                  }}
+                  style={{
+                    padding: "5px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid " + (isSelected ? "#0f172a" : "#cbd5e1"),
+                    backgroundColor: isSelected ? "#0f172a" : "#ffffff",
+                    color: isSelected ? "#ffffff" : "#334155",
+                    fontSize: "12px",
+                    fontWeight: "800",
+                    cursor: "pointer",
+                  }}
+                >
+                  {t.name}{t.floorName ? ` (${t.floorName})` : ""}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setInternalTerminalId("all")}
+              style={{
+                padding: "5px 12px",
+                borderRadius: "8px",
+                border: "1px solid " + (internalTerminalId === "all" ? "#2563eb" : "#cbd5e1"),
+                backgroundColor: internalTerminalId === "all" ? "#2563eb" : "#ffffff",
+                color: internalTerminalId === "all" ? "#ffffff" : "#475569",
+                fontSize: "12px",
+                fontWeight: "700",
+                cursor: "pointer",
+              }}
+            >
+              All Terminals
+            </button>
+          </div>
+          <span style={{ fontSize: "11.5px", fontWeight: "700", color: "#64748b" }}>
+            {resolvedActiveTerminal
+              ? `Showing purchases & inventory exclusively for ${resolvedActiveTerminal.name}`
+              : "Showing consolidated purchases across all terminals"}
+          </span>
+        </div>
+      )}
 
       {/* Summary Stat Cards */}
       <div style={styles.statsGrid}>
@@ -1962,17 +2192,19 @@ export default function PurchaseReport({
             <div style={{ textAlign: "center", padding: "60px", backgroundColor: "#fff", borderRadius: "14px", border: "1px dashed #cbd5e1" }}>
               <div style={{ fontSize: "36px", marginBottom: "8px" }}>🛒</div>
               <div style={{ fontSize: "16px", fontWeight: "800", color: "#0f172a" }}>
-                No Purchased Stock Found in {branches.find(b => b.id === internalBranchId)?.name || internalBranchName || "Selected Outlet"}
+                No Purchased Stock Found in {resolvedActiveTerminal?.name || branches.find(b => b.id === internalBranchId)?.name || internalBranchName || "Selected Outlet"}
               </div>
               <p style={{ color: "#64748b", fontSize: "13px", marginTop: "4px" }}>
-                This branch has its own isolated stock inventory. Click below to record purchases or stock specifically for this branch!
+                {resolvedActiveTerminal
+                  ? `Terminal "${resolvedActiveTerminal.name}" keeps its own isolated purchase & stock inventory. Record purchases specifically for this terminal below.`
+                  : "This outlet has its own isolated stock inventory. Click below to record purchases or stock specifically for this outlet!"}
               </p>
               <button
                 type="button"
                 onClick={openNewPurchaseModal}
                 style={{ ...styles.recordBtn, marginTop: "12px", display: "inline-flex" }}
               >
-                ➕ Record First Purchase for {branches.find(b => b.id === internalBranchId)?.name || internalBranchName}
+                ➕ Record First Purchase for {resolvedActiveTerminal?.name || branches.find(b => b.id === internalBranchId)?.name || internalBranchName}
               </button>
             </div>
           ) : (
@@ -2429,7 +2661,11 @@ export default function PurchaseReport({
                       unitType: selectedItemDetail.unit,
                       productName: selectedItemDetail.name,
                       category: selectedItemDetail.category,
-                      image: selectedItemDetail.image
+                      image: selectedItemDetail.image,
+                      terminalId: selectedItemDetail.terminalId || resolvedActiveTerminal?.id || null,
+                      terminalName: selectedItemDetail.terminalName || resolvedActiveTerminal?.name || null,
+                      terminalCode: resolvedActiveTerminal?.code || null,
+                      floorId: resolvedActiveTerminal?.floorId || null,
                     });
                     setReconcileSuccessMsg(`✅ Shortage of ${yieldInfo.shortagePortions} cups (${yieldInfo.shortageVolume} ${defaultPortionUnit} / ₹${yieldInfo.shortageLossAmount}) logged as kitchen waste and deducted from stock!`);
                     setTimeout(() => setReconcileSuccessMsg(""), 6000);
@@ -2910,6 +3146,23 @@ export default function PurchaseReport({
                 />
               </div>
 
+              {terminalsList.length > 0 && (
+                <div style={{ marginBottom: "14px" }}>
+                  <label style={styles.modalLabel}>Assigned Terminal</label>
+                  <select
+                    value={editTerminalId}
+                    onChange={(e) => setEditTerminalId(e.target.value)}
+                    style={styles.modalInput}
+                  >
+                    {terminalsList.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        🖥️ {t.name}{t.floorName ? ` (${t.floorName})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {/* Photo & Search Web */}
               <div style={{ marginBottom: "16px" }}>
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "4px" }}>
@@ -3018,23 +3271,43 @@ export default function PurchaseReport({
                 <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
                   Stock will automatically increase in your shop inventory upon recording.
                 </div>
-                <div style={{
-                  marginTop: "6px",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  backgroundColor: "#eff6ff",
-                  color: "#1d4ed8",
-                  padding: "3px 10px",
-                  borderRadius: "6px",
-                  fontSize: "11px",
-                  fontWeight: "800",
-                  border: "1px solid #bfdbfe"
-                }}>
-                  <span>📍 Tagged to Outlet:</span>
-                  <span>
-                    {branches.find(b => b.id === (internalBranchId !== "all" ? internalBranchId : (branches[0]?.id || "main_branch")))?.name || internalBranchName}
-                  </span>
+                <div style={{ display: "flex", gap: "6px", flexWrap: "wrap", marginTop: "6px" }}>
+                  <div style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    backgroundColor: "#eff6ff",
+                    color: "#1d4ed8",
+                    padding: "3px 10px",
+                    borderRadius: "6px",
+                    fontSize: "11px",
+                    fontWeight: "800",
+                    border: "1px solid #bfdbfe"
+                  }}>
+                    <span>📍 Outlet:</span>
+                    <span>
+                      {branches.find(b => b.id === (internalBranchId !== "all" ? internalBranchId : (branches[0]?.id || "main_branch")))?.name || internalBranchName}
+                    </span>
+                  </div>
+                  {(resolvedActiveTerminal || terminalsList.find((t) => t.id === resolvedPrimaryTerminalId)) && (
+                    <div style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      backgroundColor: "#f0fdf4",
+                      color: "#15803d",
+                      padding: "3px 10px",
+                      borderRadius: "6px",
+                      fontSize: "11px",
+                      fontWeight: "800",
+                      border: "1px solid #bbf7d0"
+                    }}>
+                      <span>🖥️ Terminal:</span>
+                      <span>
+                        {(resolvedActiveTerminal || terminalsList.find((t) => t.id === resolvedPrimaryTerminalId))?.name}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
               <button
@@ -3058,7 +3331,7 @@ export default function PurchaseReport({
                   style={styles.modalInput}
                 >
                   <option value="">-- Or enter new item below --</option>
-                  {[...shopProductsList, ...rawMaterialsList].filter((it) => itemMatchesBranch(it, internalBranchId)).map((it) => (
+                  {[...shopProductsList, ...rawMaterialsList].filter((it) => itemMatchesScope(it)).map((it) => (
                     <option key={it.id} value={it.id}>
                       {it.name || it.itemName} ({it.category || "Stock"}) - In Stock: {it.quantity ?? it.stockQuantity ?? 0} {it.unitType || it.unit || "unit"}
                     </option>

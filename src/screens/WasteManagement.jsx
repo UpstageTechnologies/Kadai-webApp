@@ -11,6 +11,7 @@ import {
   subscribeWasteRecords,
   subscribeSalesRecords,
 } from "../utils/wasteService";
+import { itemMatchesTerminal } from "../utils/terminalService";
 
 const formatINR = (value) =>
   Number(value || 0).toLocaleString("en-IN", {
@@ -24,8 +25,42 @@ export default function WasteManagement({
   isGlobalMode: propIsGlobalMode,
   activeBranchId,
   activeBranchName,
+  activeTerminal = null,
+  terminalsList = [],
+  primaryTerminalId = null,
+  onSelectTerminal,
 }) {
   const currentUid = auth.currentUser?.uid || localStorage.getItem("uid");
+
+  const resolvedPrimaryTerminalId = useMemo(
+    () =>
+      primaryTerminalId ||
+      terminalsList.find((t) => t.isPrimary === true || t.id === "terminal_1")?.id ||
+      terminalsList[0]?.id ||
+      null,
+    [primaryTerminalId, terminalsList]
+  );
+
+  const baseActiveTermId = activeTerminal?.id || "";
+  const [terminalOverride, setTerminalOverride] = useState({ baseId: baseActiveTermId, value: null });
+  const internalTerminalId =
+    (terminalOverride.baseId === baseActiveTermId ? terminalOverride.value : null) ||
+    baseActiveTermId ||
+    (currentUid ? localStorage.getItem(`active_terminal_id_${currentUid}`) || "" : "") ||
+    resolvedPrimaryTerminalId ||
+    "all";
+
+  const setInternalTerminalId = (nextId) => {
+    setTerminalOverride({ baseId: baseActiveTermId, value: nextId });
+  };
+
+  const resolvedActiveTerminal = useMemo(() => {
+    if (!internalTerminalId || internalTerminalId === "all") return null;
+    return (
+      terminalsList.find((t) => t.id === internalTerminalId) ||
+      (activeTerminal?.id === internalTerminalId ? activeTerminal : null)
+    );
+  }, [internalTerminalId, terminalsList, activeTerminal]);
 
   // Shop & Business Mode
   const [shopType] = useState(() => localStorage.getItem("shop_type") || "");
@@ -141,6 +176,9 @@ export default function WasteManagement({
           purchasePrice: wasteCost,
           unitType: data.unitType || data.unit || "Qty",
           image: data.image || data.imageUrl || "",
+          terminalId: data.terminalId || null,
+          terminalName: data.terminalName || null,
+          floorId: data.floorId || null,
           type: "product",
         };
       });
@@ -166,6 +204,9 @@ export default function WasteManagement({
             purchasePrice: Number(data.costPerUnit || 0),
             unitType: data.unit || "kg",
             image: "",
+            terminalId: data.terminalId || null,
+            terminalName: data.terminalName || null,
+            floorId: data.floorId || null,
             type: "raw_material",
           };
         });
@@ -180,21 +221,77 @@ export default function WasteManagement({
     };
   }, [currentUid, isRestaurant, isGlobalMode]);
 
+  const terminalProducts = useMemo(
+    () =>
+      products.filter(
+        (p) =>
+          terminalsList.length === 0 ||
+          !internalTerminalId ||
+          internalTerminalId === "all" ||
+          itemMatchesTerminal(p, {
+            terminalId: internalTerminalId,
+            primaryTerminalId: resolvedPrimaryTerminalId,
+          })
+      ),
+    [products, terminalsList.length, internalTerminalId, resolvedPrimaryTerminalId]
+  );
+
+  const terminalRawMaterials = useMemo(
+    () =>
+      rawMaterials.filter(
+        (r) =>
+          terminalsList.length === 0 ||
+          !internalTerminalId ||
+          internalTerminalId === "all" ||
+          itemMatchesTerminal(r, {
+            terminalId: internalTerminalId,
+            primaryTerminalId: resolvedPrimaryTerminalId,
+          })
+      ),
+    [rawMaterials, terminalsList.length, internalTerminalId, resolvedPrimaryTerminalId]
+  );
+
+  const terminalWasteRecords = useMemo(
+    () =>
+      wasteRecords.filter(
+        (w) =>
+          terminalsList.length === 0 ||
+          !internalTerminalId ||
+          internalTerminalId === "all" ||
+          itemMatchesTerminal(w, {
+            terminalId: internalTerminalId,
+            primaryTerminalId: resolvedPrimaryTerminalId,
+          })
+      ),
+    [wasteRecords, terminalsList.length, internalTerminalId, resolvedPrimaryTerminalId]
+  );
+
   // Lookup maps for accurate COGS / Profit resolution
   const productCostMap = useMemo(() => {
     const map = {};
-    for (const p of products) {
+    for (const p of terminalProducts) {
       if (p.costPrice > 0) {
         map[p.id] = p.costPrice;
         map[p.name.toLowerCase()] = p.costPrice;
       }
     }
     return map;
-  }, [products]);
+  }, [terminalProducts]);
 
   const recipeCostMap = useMemo(() => {
     const map = {};
     for (const r of recipes) {
+      if (
+        terminalsList.length > 0 &&
+        internalTerminalId &&
+        internalTerminalId !== "all" &&
+        !itemMatchesTerminal(r, {
+          terminalId: internalTerminalId,
+          primaryTerminalId: resolvedPrimaryTerminalId,
+        })
+      ) {
+        continue;
+      }
       const cost = Number(r.totalMakingCost || 0);
       if (cost > 0) {
         if (r.productId) map[String(r.productId)] = cost;
@@ -203,23 +300,34 @@ export default function WasteManagement({
       }
     }
     return map;
-  }, [recipes]);
+  }, [recipes, terminalsList.length, internalTerminalId, resolvedPrimaryTerminalId]);
 
-  // Filter sales to current business mode (matching Dashboard logic)
+  // Filter sales to current business mode & active terminal
   const modeFilteredSales = useMemo(() => {
     return salesRecords.filter((o) => {
+      if (
+        terminalsList.length > 0 &&
+        internalTerminalId &&
+        internalTerminalId !== "all" &&
+        !itemMatchesTerminal(o, {
+          terminalId: internalTerminalId,
+          primaryTerminalId: resolvedPrimaryTerminalId,
+        })
+      ) {
+        return false;
+      }
       if (isRestaurant) return true;
       const isOrdGlobal = o.isGlobalMode === true || o.appMode === "global";
       return isGlobalMode ? isOrdGlobal : !isOrdGlobal;
     });
-  }, [salesRecords, isRestaurant, isGlobalMode]);
+  }, [salesRecords, isRestaurant, isGlobalMode, terminalsList.length, internalTerminalId, resolvedPrimaryTerminalId]);
 
   // Selected item object for live waste form preview
   const currentSelectedItem = useMemo(() => {
     if (!selectedItemId) return null;
-    const pool = selectedItemSource === "raw_materials" ? rawMaterials : products;
+    const pool = selectedItemSource === "raw_materials" ? terminalRawMaterials : terminalProducts;
     return pool.find((i) => i.id === selectedItemId) || null;
-  }, [selectedItemId, selectedItemSource, products, rawMaterials]);
+  }, [selectedItemId, selectedItemSource, terminalProducts, terminalRawMaterials]);
 
   // Live calculated loss in waste modal
   const modalCalculatedLoss = useMemo(() => {
@@ -247,25 +355,25 @@ export default function WasteManagement({
 
   // Overall Waste statistics
   const stats = useMemo(() => {
-    return calculateWasteStats(wasteRecords);
-  }, [wasteRecords]);
+    return calculateWasteStats(terminalWasteRecords);
+  }, [terminalWasteRecords]);
 
   // Combined Profit, Revenue, COGS & Waste Loss statistics
   const pnlStats = useMemo(() => {
     return calculateProfitAndLossStats({
       sales: modeFilteredSales,
-      wasteRecords,
+      wasteRecords: terminalWasteRecords,
       productCostMap,
       recipeCostMap,
       timeFilter,
       searchQuery,
     });
-  }, [modeFilteredSales, wasteRecords, productCostMap, recipeCostMap, timeFilter, searchQuery]);
+  }, [modeFilteredSales, terminalWasteRecords, productCostMap, recipeCostMap, timeFilter, searchQuery]);
 
   // Filtered waste records
   const filteredRecords = useMemo(() => {
     const now = new Date();
-    return wasteRecords.filter((rec) => {
+    return terminalWasteRecords.filter((rec) => {
       const d = rec.parsedDate || new Date();
       if (!matchesTimeframe(d, timeFilter, now)) return false;
       if (reasonFilter !== "all" && rec.reason !== reasonFilter) return false;
@@ -289,7 +397,7 @@ export default function WasteManagement({
 
       return true;
     });
-  }, [wasteRecords, timeFilter, reasonFilter, typeFilter, searchQuery]);
+  }, [terminalWasteRecords, timeFilter, reasonFilter, typeFilter, searchQuery]);
 
   // Filtered summary for current view
   const currentViewLoss = useMemo(() => {
@@ -305,7 +413,7 @@ export default function WasteManagement({
       setProfitCostPrice("");
       return;
     }
-    const found = products.find((p) => p.id === prodId);
+    const found = terminalProducts.find((p) => p.id === prodId) || products.find((p) => p.id === prodId);
     if (found) {
       const recipeCost = recipeCostMap[found.id] || recipeCostMap[found.name.toLowerCase()] || 0;
       const resolvedCost = found.costPrice > 0 ? found.costPrice : recipeCost;
@@ -358,6 +466,10 @@ export default function WasteManagement({
         appMode,
         branchId: activeBranchId || "main_branch",
         branchName: activeBranchName || "Main Branch",
+        terminalId: resolvedActiveTerminal?.id || null,
+        terminalName: resolvedActiveTerminal?.name || null,
+        terminalCode: resolvedActiveTerminal?.code || null,
+        floorId: resolvedActiveTerminal?.floorId || null,
       });
 
       setSavingProfit(false);
@@ -427,6 +539,10 @@ export default function WasteManagement({
         productName: currentSelectedItem?.name || "Unnamed Item",
         category: currentSelectedItem?.category || "General",
         image: currentSelectedItem?.image || "",
+        terminalId: currentSelectedItem?.terminalId || resolvedActiveTerminal?.id || null,
+        terminalName: currentSelectedItem?.terminalName || resolvedActiveTerminal?.name || null,
+        terminalCode: resolvedActiveTerminal?.code || null,
+        floorId: currentSelectedItem?.floorId || resolvedActiveTerminal?.floorId || null,
       });
 
       setSavingWaste(false);
@@ -590,6 +706,19 @@ export default function WasteManagement({
                 {isRestaurant ? "🍳 Restaurant / Kitchen" : "🏪 Retail Shop"}
               </span>
               <span style={styles.profitPillBadge}>📈 Live P&amp;L Sync</span>
+              {resolvedActiveTerminal && (
+                <span style={{
+                  backgroundColor: "#f0fdf4",
+                  color: "#15803d",
+                  border: "1px solid #bbf7d0",
+                  padding: "3px 10px",
+                  borderRadius: "20px",
+                  fontSize: "12px",
+                  fontWeight: "800",
+                }}>
+                  🖥️ {resolvedActiveTerminal.name}
+                </span>
+              )}
             </div>
             <p style={styles.subtitle}>
               Track sales revenue, gross &amp; net profit alongside product spoilage, kitchen errors, and inventory loss.
@@ -639,6 +768,74 @@ export default function WasteManagement({
           </button>
         </div>
       </div>
+
+      {/* ACTIVE TERMINAL SWITCHER STRIP */}
+      {terminalsList.length > 0 && (
+        <div style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: "10px",
+          flexWrap: "wrap",
+          backgroundColor: "#ffffff",
+          border: "1px solid #e2e8f0",
+          borderRadius: "12px",
+          padding: "10px 14px",
+          marginBottom: "16px",
+        }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <span style={{ fontSize: "12px", fontWeight: "800", color: "#0f172a" }}>
+              🖥️ Active Terminal:
+            </span>
+            {terminalsList.map((t) => {
+              const isSelected = internalTerminalId === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    setInternalTerminalId(t.id);
+                    if (onSelectTerminal) onSelectTerminal(t);
+                  }}
+                  style={{
+                    padding: "5px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid " + (isSelected ? "#0f172a" : "#cbd5e1"),
+                    backgroundColor: isSelected ? "#0f172a" : "#ffffff",
+                    color: isSelected ? "#ffffff" : "#334155",
+                    fontSize: "12px",
+                    fontWeight: "800",
+                    cursor: "pointer",
+                  }}
+                >
+                  {t.name}{t.floorName ? ` (${t.floorName})` : ""}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => setInternalTerminalId("all")}
+              style={{
+                padding: "5px 12px",
+                borderRadius: "8px",
+                border: "1px solid " + (internalTerminalId === "all" ? "#2563eb" : "#cbd5e1"),
+                backgroundColor: internalTerminalId === "all" ? "#2563eb" : "#ffffff",
+                color: internalTerminalId === "all" ? "#ffffff" : "#475569",
+                fontSize: "12px",
+                fontWeight: "700",
+                cursor: "pointer",
+              }}
+            >
+              All Terminals
+            </button>
+          </div>
+          <span style={{ fontSize: "11.5px", fontWeight: "700", color: "#64748b" }}>
+            {resolvedActiveTerminal
+              ? `Showing P&L & wastage exclusively for ${resolvedActiveTerminal.name}`
+              : "Showing consolidated P&L & wastage across all terminals"}
+          </span>
+        </div>
+      )}
 
       {/* 4 P&L + WASTE KPI SUMMARY CARDS (Respects active time filter) */}
       <div style={styles.kpiGrid}>
@@ -1399,7 +1596,7 @@ export default function WasteManagement({
                       fontWeight: selectedItemSource === "raw_materials" ? "700" : "500",
                     }}
                   >
-                    🥬 Kitchen Raw Materials ({rawMaterials.length})
+                    🥬 Kitchen Raw Materials ({terminalRawMaterials.length})
                   </button>
                   <button
                     type="button"
@@ -1414,7 +1611,7 @@ export default function WasteManagement({
                       fontWeight: selectedItemSource === "products" ? "700" : "500",
                     }}
                   >
-                    🍽️ Prepared Foods / Dishes ({products.length})
+                    🍽️ Prepared Foods / Dishes ({terminalProducts.length})
                   </button>
                 </div>
               )}
@@ -1431,7 +1628,7 @@ export default function WasteManagement({
                   required
                 >
                   <option value="">-- Choose item from stock --</option>
-                  {(selectedItemSource === "raw_materials" ? rawMaterials : products).map(
+                  {(selectedItemSource === "raw_materials" ? terminalRawMaterials : terminalProducts).map(
                     (item) => (
                       <option key={item.id} value={item.id}>
                         {item.name} (Stock: {item.quantity} {item.unitType} | Cost: ₹
@@ -1602,7 +1799,7 @@ export default function WasteManagement({
                   style={styles.formInput}
                 >
                   <option value="custom">-- Custom Item / Daily Summary --</option>
-                  {products.map((item) => (
+                  {terminalProducts.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.name} (Sell: ₹{item.sellingPrice} | Cost: ₹
                       {item.costPrice > 0

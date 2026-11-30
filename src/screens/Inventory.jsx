@@ -52,7 +52,14 @@ export default function Inventory() {
     terminalsList[0]?.id ||
     null;
   const [floorFilter, setFloorFilter] = useState("all");
-  const [terminalFilter, setTerminalFilter] = useState("all");
+  const [manualTerminalFilter, setManualTerminalFilter] = useState(null);
+  const savedActiveTerminalId = useMemo(() => {
+    const uid = localStorage.getItem("uid") || "";
+    const saved = uid ? localStorage.getItem(`active_terminal_id_${uid}`) : "";
+    return saved && terminalsList.some((t) => t.id === saved) ? saved : null;
+  }, [terminalsList]);
+  const terminalFilter = manualTerminalFilter || savedActiveTerminalId || primaryTerminalId || "all";
+  const setTerminalFilter = (val) => setManualTerminalFilter(val);
 
   // Web Image Search States
   const [webImageModalOpen, setWebImageModalOpen] = useState(false);

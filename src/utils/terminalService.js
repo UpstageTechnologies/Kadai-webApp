@@ -207,6 +207,32 @@ export function filterProductsForFloor(
   });
 }
 
+/**
+ * Strict terminal matcher for inventory, purchases, raw materials, recipes, and waste records.
+ * Untagged legacy records (no terminalId) belong exclusively to the primary terminal (Terminal 1)
+ * so secondary terminals stay strictly isolated from Terminal 1 data.
+ */
+export function itemMatchesTerminal(
+  item,
+  { terminalId = null, primaryTerminalId = null, includeShared = false } = {}
+) {
+  if (!item) return false;
+  if (!terminalId || terminalId === "all") return true;
+
+  const targetIsPrimary = primaryTerminalId
+    ? terminalId === primaryTerminalId
+    : terminalId === "terminal_1";
+  const rawTermId = item.terminalId ? String(item.terminalId).trim() : "";
+
+  if (!rawTermId) {
+    return targetIsPrimary;
+  }
+  if (rawTermId === "all") {
+    return includeShared ? true : targetIsPrimary;
+  }
+  return rawTermId === terminalId;
+}
+
 export function getAuthorizedTerminalsForStaff({
   terminals = [],
   floors = [],
@@ -810,14 +836,18 @@ export async function assignUnassignedProductsToTerminal(
   shopId,
   collectionName,
   products = [],
-  terminal
+  terminal,
+  { includeSharedAll = false } = {}
 ) {
   if (!shopId || !collectionName || !terminal?.id) {
     throw new Error("Missing shop, collection, or target terminal.");
   }
-  const unassigned = products.filter(
-    (p) => !p.terminalId && (!p.floorId || p.floorId === "all")
-  );
+  const unassigned = products.filter((p) => {
+    if (!p?.id) return false;
+    const isUnassigned = !p.terminalId && (!p.floorId || p.floorId === "all");
+    const isSharedAll = includeSharedAll && p.terminalId === "all";
+    return isUnassigned || isSharedAll;
+  });
   if (unassigned.length === 0) return 0;
 
   const chunkSize = 400;
@@ -832,6 +862,9 @@ export async function assignUnassignedProductsToTerminal(
         terminalCode: terminal.code || "",
         floorId: terminal.floorId || "all",
         floorName: terminal.floorName || "Floor",
+        productSource: "independent",
+        isTerminalExclusive: true,
+        stockMode: "independent",
         updatedAt: serverTimestamp(),
       });
       updatedCount += 1;

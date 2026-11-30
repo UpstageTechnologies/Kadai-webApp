@@ -11,6 +11,11 @@ import {
 import { db, auth } from "../utils/firebase";
 import { getGroceryImage } from "../utils/groceryImages";
 import { markRecipeStockAlertResolved } from "../utils/recipeStockService";
+import {
+  INVENTORY_MODES,
+  filterProductsForCatalog,
+  itemMatchesTerminal,
+} from "../utils/terminalService";
 
 // Helper to parse net quantity from item names (e.g., "Milk 500ml", "Coffee 100g", "Oil 1L")
 export function parsePackSizeFromName(name) {
@@ -157,8 +162,49 @@ const STARTER_RAW_MATERIALS = [
   { name: "Burger Takeaway Box", category: "Packaging", unit: "pcs", costPerUnit: 4.0, stockQuantity: 100, minAlertQuantity: 20 },
 ];
 
-export default function RecipeManagement({ products = [], onBack, userProfile = {}, initialSubTab = "recipes" }) {
+export default function RecipeManagement({
+  products = [],
+  onBack,
+  userProfile = {},
+  initialSubTab = "recipes",
+  activeTerminal = null,
+  terminalsList = [],
+  primaryTerminalId = null,
+  shopInventoryMode = INVENTORY_MODES.TERMINAL_WISE,
+  onSelectTerminal,
+}) {
   const currentUid = auth.currentUser?.uid || localStorage.getItem("uid");
+
+  const resolvedPrimaryTerminalId = useMemo(
+    () =>
+      primaryTerminalId ||
+      terminalsList.find((t) => t.isPrimary === true || t.id === "terminal_1")?.id ||
+      terminalsList[0]?.id ||
+      null,
+    [primaryTerminalId, terminalsList]
+  );
+
+  // Terminal isolation state (derived cleanly from active POS terminal)
+  const baseActiveTermId = activeTerminal?.id || "";
+  const [terminalOverride, setTerminalOverride] = useState({ baseId: baseActiveTermId, value: null });
+  const internalTerminalId =
+    (terminalOverride.baseId === baseActiveTermId ? terminalOverride.value : null) ||
+    baseActiveTermId ||
+    (currentUid ? localStorage.getItem(`active_terminal_id_${currentUid}`) || "" : "") ||
+    resolvedPrimaryTerminalId ||
+    "all";
+
+  const setInternalTerminalId = (nextId) => {
+    setTerminalOverride({ baseId: baseActiveTermId, value: nextId });
+  };
+
+  const resolvedActiveTerminal = useMemo(() => {
+    if (!internalTerminalId || internalTerminalId === "all") return null;
+    return (
+      terminalsList.find((t) => t.id === internalTerminalId) ||
+      (activeTerminal?.id === internalTerminalId ? activeTerminal : null)
+    );
+  }, [internalTerminalId, terminalsList, activeTerminal]);
 
   // Navigation tab inside Recipe screen
   const [activeTab, setActiveTab] = useState(initialSubTab || "recipes"); // "recipes" | "raw_materials"
@@ -254,6 +300,11 @@ export default function RecipeManagement({ products = [], onBack, userProfile = 
             minAlertQuantity: 5,
             image: data.image || data.imageUrl || "",
             supplierName: data.supplierName || "Walk-in Supplier",
+            terminalId: data.terminalId || null,
+            terminalName: data.terminalName || null,
+            terminalCode: data.terminalCode || null,
+            floorId: data.floorId || null,
+            floorName: data.floorName || null,
             fromInventory: true,
           };
         })
@@ -284,20 +335,43 @@ export default function RecipeManagement({ products = [], onBack, userProfile = 
     };
   }, [currentUid]);
 
-  // Combined real raw materials (raw_materials + POS inventory items without dummy data)
+  // Products strictly scoped to active terminal
+  const terminalProducts = useMemo(() => {
+    if (terminalsList.length === 0 || !internalTerminalId || internalTerminalId === "all") {
+      return products;
+    }
+    return filterProductsForCatalog(products, {
+      inventoryMode: shopInventoryMode,
+      terminalId: internalTerminalId,
+      floorId: resolvedActiveTerminal?.floorId || null,
+      primaryTerminalId: resolvedPrimaryTerminalId,
+    });
+  }, [products, terminalsList.length, internalTerminalId, shopInventoryMode, resolvedActiveTerminal?.floorId, resolvedPrimaryTerminalId]);
+
+  // Combined real raw materials scoped strictly to active terminal (never mix Terminal 1 and Terminal 2 stocks)
   const combinedRawMaterials = useMemo(() => {
+    const matchesScope = (item) =>
+      terminalsList.length === 0 ||
+      !internalTerminalId ||
+      internalTerminalId === "all" ||
+      itemMatchesTerminal(item, {
+        terminalId: internalTerminalId,
+        primaryTerminalId: resolvedPrimaryTerminalId,
+      });
+
     const map = new Map();
     // 1. Add raw materials
-    rawMaterials.forEach((r) => {
-      const k = (r.name || "").toLowerCase().trim();
-      if (k && !DUMMY_STARTER_NAMES.has(k)) {
+    rawMaterials.filter(matchesScope).forEach((r) => {
+      const k = (internalTerminalId === "all" ? `${r.terminalId || resolvedPrimaryTerminalId || "term1"}_` : "") + (r.name || "").toLowerCase().trim();
+      if (k && !DUMMY_STARTER_NAMES.has((r.name || "").toLowerCase().trim())) {
         map.set(k, r);
       }
     });
-    // 2. Add POS inventory items (Chicken, Chinthu chicken, TATA Salt, bread, etc.)
-    posInventoryItems.forEach((p) => {
-      const k = (p.name || "").toLowerCase().trim();
-      if (k && !DUMMY_STARTER_NAMES.has(k)) {
+    // 2. Add POS inventory items (scoped to same terminal)
+    posInventoryItems.filter(matchesScope).forEach((p) => {
+      const cleanName = (p.name || "").toLowerCase().trim();
+      const k = (internalTerminalId === "all" ? `${p.terminalId || resolvedPrimaryTerminalId || "term1"}_` : "") + cleanName;
+      if (cleanName && !DUMMY_STARTER_NAMES.has(cleanName)) {
         if (!map.has(k)) {
           map.set(k, p);
         } else {
@@ -313,30 +387,41 @@ export default function RecipeManagement({ products = [], onBack, userProfile = 
     const list = Array.from(map.values());
     list.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
     return list;
-  }, [rawMaterials, posInventoryItems]);
+  }, [rawMaterials, posInventoryItems, terminalsList.length, internalTerminalId, resolvedPrimaryTerminalId]);
 
-  // Map of recipe by productId for quick lookup
+  // Map of recipe by productId for quick lookup (scoped to active terminal)
   const recipeMap = useMemo(() => {
+    const allowedProductIds = new Set(terminalProducts.map((p) => String(p.id)));
     const map = {};
     recipes.forEach((r) => {
+      if (terminalsList.length > 0 && internalTerminalId && internalTerminalId !== "all") {
+        const matchesTerm = itemMatchesTerminal(r, {
+          terminalId: internalTerminalId,
+          primaryTerminalId: resolvedPrimaryTerminalId,
+        });
+        const pId = String(r.productId || r.id || "");
+        if (!matchesTerm && !allowedProductIds.has(pId)) {
+          return;
+        }
+      }
       if (r.productId) map[String(r.productId)] = r;
       if (r.id) map[String(r.id)] = r;
     });
     return map;
-  }, [recipes]);
+  }, [recipes, terminalProducts, terminalsList.length, internalTerminalId, resolvedPrimaryTerminalId]);
 
   // Categories list for filter
   const categoriesList = useMemo(() => {
     const set = new Set(["All"]);
-    products.forEach((p) => {
+    terminalProducts.forEach((p) => {
       if (p.category) set.add(p.category);
     });
     return Array.from(set);
-  }, [products]);
+  }, [terminalProducts]);
 
   // Filtered products list
   const filteredProducts = useMemo(() => {
-    return products.filter((p) => {
+    return terminalProducts.filter((p) => {
       const matchesSearch =
         (p.name || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
         (p.category || "").toLowerCase().includes(searchQuery.toLowerCase());
@@ -344,7 +429,7 @@ export default function RecipeManagement({ products = [], onBack, userProfile = 
         selectedCategory === "All" || p.category === selectedCategory;
       return matchesSearch && matchesCategory;
     });
-  }, [products, searchQuery, selectedCategory]);
+  }, [terminalProducts, searchQuery, selectedCategory]);
 
   // Low stock raw materials
   const lowStockMaterials = useMemo(() => {
@@ -378,16 +463,29 @@ export default function RecipeManagement({ products = [], onBack, userProfile = 
   // Quick Starter Loader
   const handleLoadStarterMaterials = async () => {
     if (!currentUid) return;
-    if (rawMaterials.length > 0 && !window.confirm("Add standard cafe/restaurant starter ingredients to your list?")) {
+    if (combinedRawMaterials.length > 0 && !window.confirm("Add standard cafe/restaurant starter ingredients to your list?")) {
       return;
     }
     setLoading(true);
     try {
+      const targetTermObj =
+        resolvedActiveTerminal ||
+        terminalsList.find((t) => t.id === resolvedPrimaryTerminalId) ||
+        null;
       for (const item of STARTER_RAW_MATERIALS) {
         const docRef = doc(collection(db, "users", currentUid, "raw_materials"));
         await setDoc(docRef, {
           ...item,
           id: docRef.id,
+          ...(targetTermObj
+            ? {
+                terminalId: targetTermObj.id,
+                terminalName: targetTermObj.name || "Terminal",
+                terminalCode: targetTermObj.code || "",
+                floorId: targetTermObj.floorId || null,
+                floorName: targetTermObj.floorName || "",
+              }
+            : {}),
           createdAtMs: Date.now(),
           updatedAtMs: Date.now(),
         });
@@ -622,6 +720,11 @@ export default function RecipeManagement({ products = [], onBack, userProfile = 
     setSavingRecipe(true);
     try {
       const prodId = String(editingRecipeProduct.id);
+      const targetTermObj =
+        terminalsList.find((t) => t.id === editingRecipeProduct.terminalId) ||
+        resolvedActiveTerminal ||
+        terminalsList.find((t) => t.id === resolvedPrimaryTerminalId) ||
+        null;
       const recipeData = {
         id: prodId,
         productId: prodId,
@@ -637,6 +740,21 @@ export default function RecipeManagement({ products = [], onBack, userProfile = 
         foodCostPercent: recipeFinancials.foodCostPercent,
         prepInstructions: prepInstructions.trim(),
         ingredientCount: currentIngredients.length,
+        ...(editingRecipeProduct.terminalId && editingRecipeProduct.terminalId !== "all"
+          ? {
+              terminalId: editingRecipeProduct.terminalId,
+              terminalName: editingRecipeProduct.terminalName || targetTermObj?.name || "",
+              terminalCode: editingRecipeProduct.terminalCode || targetTermObj?.code || "",
+              floorId: editingRecipeProduct.floorId || targetTermObj?.floorId || null,
+            }
+          : targetTermObj
+          ? {
+              terminalId: targetTermObj.id,
+              terminalName: targetTermObj.name || "Terminal",
+              terminalCode: targetTermObj.code || "",
+              floorId: targetTermObj.floorId || null,
+            }
+          : {}),
         updatedAtMs: Date.now(),
         updatedAt: serverTimestamp(),
       };
@@ -687,6 +805,11 @@ export default function RecipeManagement({ products = [], onBack, userProfile = 
     }
     setSavingRaw(true);
     try {
+      const targetTermObj =
+        terminalsList.find((t) => t.id === editingRawItem?.terminalId) ||
+        resolvedActiveTerminal ||
+        terminalsList.find((t) => t.id === resolvedPrimaryTerminalId) ||
+        null;
       const payload = {
         name: rawName.trim(),
         category: rawCategory,
@@ -696,6 +819,21 @@ export default function RecipeManagement({ products = [], onBack, userProfile = 
         minAlertQuantity: parseFloat(rawMinAlert) || 0,
         packQuantity: rawPackQty ? parseFloat(rawPackQty) : null,
         packUnit: rawPackQty ? rawPackUnit : null,
+        ...(editingRawItem?.terminalId
+          ? {
+              terminalId: editingRawItem.terminalId,
+              terminalName: editingRawItem.terminalName || targetTermObj?.name || "",
+              terminalCode: editingRawItem.terminalCode || targetTermObj?.code || "",
+              floorId: editingRawItem.floorId || targetTermObj?.floorId || null,
+            }
+          : targetTermObj
+          ? {
+              terminalId: targetTermObj.id,
+              terminalName: targetTermObj.name || "Terminal",
+              terminalCode: targetTermObj.code || "",
+              floorId: targetTermObj.floorId || null,
+            }
+          : {}),
         updatedAtMs: Date.now(),
       };
 
@@ -899,16 +1037,30 @@ export default function RecipeManagement({ products = [], onBack, userProfile = 
               </button>
             )}
             <div>
-              <h1 style={{ margin: 0, fontSize: "24px", fontWeight: "900", color: "#0f172a", display: "flex", alignItems: "center", gap: "10px" }}>
+              <h1 style={{ margin: 0, fontSize: "24px", fontWeight: "900", color: "#0f172a", display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                 <span>🥘</span>
                 <span>Recipe Management</span>
+                {resolvedActiveTerminal && (
+                  <span style={{
+                    backgroundColor: "#f0fdf4",
+                    color: "#15803d",
+                    border: "1px solid #bbf7d0",
+                    padding: "3px 10px",
+                    borderRadius: "20px",
+                    fontSize: "12px",
+                    fontWeight: "800",
+                  }}>
+                    🖥️ {resolvedActiveTerminal.name}
+                    {resolvedActiveTerminal.floorName ? ` • ${resolvedActiveTerminal.floorName}` : ""}
+                  </span>
+                )}
               </h1>
             </div>
           </div>
 
           {/* Quick Action Buttons */}
           <div style={{ display: "flex", gap: "10px", alignItems: "center" }}>
-            {rawMaterials.length === 0 && (
+            {combinedRawMaterials.length === 0 && (
               <button
                 type="button"
                 onClick={handleLoadStarterMaterials}
@@ -963,6 +1115,79 @@ export default function RecipeManagement({ products = [], onBack, userProfile = 
             </button>
           </div>
         </div>
+
+        {/* Active Terminal Switcher Strip */}
+        {terminalsList.length > 0 && (
+          <div style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "10px",
+            flexWrap: "wrap",
+            backgroundColor: "#ffffff",
+            border: "1px solid #e2e8f0",
+            borderRadius: "12px",
+            padding: "10px 14px",
+            marginTop: "14px",
+            boxShadow: "0 1px 3px rgba(0,0,0,0.03)",
+          }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+              <span style={{ fontSize: "12px", fontWeight: "800", color: "#0f172a" }}>
+                🖥️ Active Terminal:
+              </span>
+              {terminalsList.map((t) => {
+                const isSelected = internalTerminalId === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => {
+                      setInternalTerminalId(t.id);
+                      setSelectedCategory("All");
+                      if (onSelectTerminal) onSelectTerminal(t);
+                    }}
+                    style={{
+                      padding: "5px 12px",
+                      borderRadius: "8px",
+                      border: "1px solid " + (isSelected ? "#0f172a" : "#cbd5e1"),
+                      backgroundColor: isSelected ? "#0f172a" : "#ffffff",
+                      color: isSelected ? "#ffffff" : "#334155",
+                      fontSize: "12px",
+                      fontWeight: "800",
+                      cursor: "pointer",
+                    }}
+                  >
+                    {t.name}{t.floorName ? ` (${t.floorName})` : ""}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => {
+                  setInternalTerminalId("all");
+                  setSelectedCategory("All");
+                }}
+                style={{
+                  padding: "5px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid " + (internalTerminalId === "all" ? "#2563eb" : "#cbd5e1"),
+                  backgroundColor: internalTerminalId === "all" ? "#2563eb" : "#ffffff",
+                  color: internalTerminalId === "all" ? "#ffffff" : "#475569",
+                  fontSize: "12px",
+                  fontWeight: "700",
+                  cursor: "pointer",
+                }}
+              >
+                All Terminals
+              </button>
+            </div>
+            <span style={{ fontSize: "11.5px", fontWeight: "700", color: "#64748b" }}>
+              {resolvedActiveTerminal
+                ? `Showing recipes & raw materials exclusively for ${resolvedActiveTerminal.name}`
+                : "Showing consolidated recipes & raw materials across all terminals"}
+            </span>
+          </div>
+        )}
 
         {/* Low / Empty Stock Alert Banner */}
         {lowStockMaterials.length > 0 && (() => {
@@ -1036,50 +1261,50 @@ export default function RecipeManagement({ products = [], onBack, userProfile = 
               gap: "6px",
             }}
           >
-            <span>📖</span>
-            <span>Food Recipes & Costing</span>
-            <span style={{
-              backgroundColor: activeTab === "recipes" ? "#334155" : "#f1f5f9",
-              color: activeTab === "recipes" ? "#93c5fd" : "#64748b",
-              padding: "1px 7px",
-              borderRadius: "8px",
-              fontSize: "11px",
-              fontWeight: "900",
-            }}>
-              {products.length}
-            </span>
-          </button>
+              <span>📖</span>
+              <span>Food Recipes & Costing</span>
+              <span style={{
+                backgroundColor: activeTab === "recipes" ? "#334155" : "#f1f5f9",
+                color: activeTab === "recipes" ? "#93c5fd" : "#64748b",
+                padding: "1px 7px",
+                borderRadius: "8px",
+                fontSize: "11px",
+                fontWeight: "900",
+              }}>
+                {terminalProducts.length}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab("raw_materials")}
-            style={{
-              padding: "9px 18px",
-              borderRadius: "10px",
-              border: "none",
-              fontWeight: "800",
-              fontSize: "13.5px",
-              cursor: "pointer",
-              backgroundColor: activeTab === "raw_materials" ? "#0f172a" : "#ffffff",
-              color: activeTab === "raw_materials" ? "#ffffff" : "#475569",
-              boxShadow: activeTab === "raw_materials" ? "0 2px 8px rgba(15, 23, 42, 0.2)" : "0 1px 3px rgba(0,0,0,0.04)",
-              display: "flex",
-              alignItems: "center",
-              gap: "6px",
-            }}
-          >
-            <span>🌾</span>
-            <span>Raw Materials Store</span>
-            <span style={{
-              backgroundColor: activeTab === "raw_materials" ? "#334155" : "#f1f5f9",
-              color: activeTab === "raw_materials" ? "#93c5fd" : "#64748b",
-              padding: "1px 7px",
-              borderRadius: "8px",
-              fontSize: "11px",
-              fontWeight: "900",
-            }}>
-              {rawMaterials.length}
-            </span>
+            <button
+              type="button"
+              onClick={() => setActiveTab("raw_materials")}
+              style={{
+                padding: "9px 18px",
+                borderRadius: "10px",
+                border: "none",
+                fontWeight: "800",
+                fontSize: "13.5px",
+                cursor: "pointer",
+                backgroundColor: activeTab === "raw_materials" ? "#0f172a" : "#ffffff",
+                color: activeTab === "raw_materials" ? "#ffffff" : "#475569",
+                boxShadow: activeTab === "raw_materials" ? "0 2px 8px rgba(15, 23, 42, 0.2)" : "0 1px 3px rgba(0,0,0,0.04)",
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+              }}
+            >
+              <span>🌾</span>
+              <span>Raw Materials Store</span>
+              <span style={{
+                backgroundColor: activeTab === "raw_materials" ? "#334155" : "#f1f5f9",
+                color: activeTab === "raw_materials" ? "#93c5fd" : "#64748b",
+                padding: "1px 7px",
+                borderRadius: "8px",
+                fontSize: "11px",
+                fontWeight: "900",
+              }}>
+                {combinedRawMaterials.length}
+              </span>
           </button>
         </div>
       </div>
@@ -1140,9 +1365,13 @@ export default function RecipeManagement({ products = [], onBack, userProfile = 
             {filteredProducts.length === 0 ? (
               <div style={{ textAlign: "center", padding: "60px 20px", backgroundColor: "#fff", borderRadius: "16px", border: "1px dashed #cbd5e1" }}>
                 <div style={{ fontSize: "40px", marginBottom: "8px" }}>🍽️</div>
-                <div style={{ fontSize: "16px", fontWeight: "800", color: "#334155" }}>No Food Items Found</div>
+                <div style={{ fontSize: "16px", fontWeight: "800", color: "#334155" }}>
+                  No Food Items Found{resolvedActiveTerminal ? ` in ${resolvedActiveTerminal.name}` : ""}
+                </div>
                 <p style={{ fontSize: "13px", color: "#64748b", margin: "4px 0 0 0" }}>
-                  Add food items in the Menu Items screen to configure their recipes and costing here.
+                  {resolvedActiveTerminal
+                    ? `Add food items to "${resolvedActiveTerminal.name}" in Menu Items to configure their recipes and costing here.`
+                    : "Add food items in the Menu Items screen to configure their recipes and costing here."}
                 </p>
               </div>
             ) : (

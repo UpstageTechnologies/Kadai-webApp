@@ -25,6 +25,7 @@ import {
   getAuthorizedTerminalsForStaff,
   getShopInventoryMode,
   isDuplicateTerminalCode,
+  itemMatchesTerminal,
   normalizePaymentBucket,
   normalizeTerminalCode,
 } from "../src/utils/terminalService.js";
@@ -468,6 +469,31 @@ assert(
     !term2Catalog.some((p) => p.id === "c1") &&
     !term2Catalog.some((p) => p.id === "c2"),
   "Terminal 2 shows only Terminal 2 Hotel items + Shared items, isolated from Terminal 1 Coffee data"
+);
+
+// 6c. Strict Purchase, Recipe & Raw Material Terminal Isolation (itemMatchesTerminal)
+const rawAndPurchaseRecords = [
+  { id: "r1", name: "Coffee Powder (Legacy)" }, // untagged legacy -> belongs to Terminal 1 only
+  { id: "r2", name: "Milk", terminalId: "term_01" },
+  { id: "r3", name: "Dosa Batter", terminalId: "term_02" },
+  { id: "r4", name: "Shared Salt", terminalId: "all" },
+];
+const term1Records = rawAndPurchaseRecords.filter((rec) =>
+  itemMatchesTerminal(rec, { terminalId: "term_01", primaryTerminalId: "term_01" })
+);
+const term2Records = rawAndPurchaseRecords.filter((rec) =>
+  itemMatchesTerminal(rec, { terminalId: "term_02", primaryTerminalId: "term_01" })
+);
+assert(
+  term1Records.length === 3 &&
+    term1Records.some((r) => r.id === "r1") &&
+    term1Records.some((r) => r.id === "r2") &&
+    !term1Records.some((r) => r.id === "r3"),
+  "Terminal 1 Purchase/Recipe scope includes Terminal 1 & legacy records and excludes Terminal 2 records"
+);
+assert(
+  term2Records.length === 1 && term2Records[0].id === "r3",
+  "Terminal 2 Purchase/Recipe scope strictly shows only Terminal 2 records (no Terminal 1 or legacy leakage)"
 );
 
 // 7. Firestore Security Rules Verification
