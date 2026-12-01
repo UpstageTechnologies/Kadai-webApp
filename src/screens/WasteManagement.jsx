@@ -29,7 +29,11 @@ export default function WasteManagement({
   terminalsList = [],
   primaryTerminalId = null,
   onSelectTerminal,
+  viewMode = "waste", // "profit_loss" | "waste" | "combined"
+  onNavigateTab,
 }) {
+  const isProfitLossView = viewMode === "profit_loss";
+  const isWasteView = viewMode === "waste";
   const currentUid = auth.currentUser?.uid || localStorage.getItem("uid");
 
   const resolvedPrimaryTerminalId = useMemo(
@@ -404,6 +408,27 @@ export default function WasteManagement({
     return filteredRecords.reduce((sum, r) => sum + (Number(r.totalLoss) || 0), 0);
   }, [filteredRecords]);
 
+  const currentViewWasteUnits = useMemo(() => {
+    return filteredRecords.reduce(
+      (sum, r) => sum + (Number(r.wastedQuantity || r.expiredQuantity) || 0),
+      0
+    );
+  }, [filteredRecords]);
+
+  const topWasteReason = useMemo(() => {
+    const entries = Object.entries(stats.byReason || {}).sort((a, b) => b[1] - a[1]);
+    if (entries.length === 0) return { reason: "None Recorded", amount: 0, pct: 0 };
+    const [reason, amount] = entries[0];
+    const pct = stats.totalLoss > 0 ? Math.round((amount / stats.totalLoss) * 100) : 0;
+    return { reason, amount, pct };
+  }, [stats]);
+
+  const effectiveLedgerTab = isWasteView
+    ? "waste"
+    : isProfitLossView && activeLedgerTab === "waste"
+    ? "daily"
+    : activeLedgerTab;
+
   // Handle selecting a product inside the Log Profit modal
   const handleSelectProfitProduct = (prodId) => {
     setProfitSelectedProductId(prodId);
@@ -570,7 +595,7 @@ export default function WasteManagement({
     let rows;
     let filePrefix;
 
-    if (activeLedgerTab === "daily") {
+    if (effectiveLedgerTab === "daily") {
       if (pnlStats.dailyTrend.length === 0) {
         alert("No daily profit or waste records to export.");
         return;
@@ -596,7 +621,7 @@ export default function WasteManagement({
         d.wasteLoss.toFixed(2),
         d.netProfit.toFixed(2),
       ]);
-    } else if (activeLedgerTab === "sales") {
+    } else if (effectiveLedgerTab === "sales") {
       if (pnlStats.filteredSales.length === 0) {
         alert("No sales/profit records to export.");
         return;
@@ -695,17 +720,31 @@ export default function WasteManagement({
       <div style={styles.header}>
         <div style={styles.headerLeft}>
           <div style={styles.headerIconBox}>
-            <span style={{ fontSize: "24px" }}>📊</span>
+            <span style={{ fontSize: "24px" }}>
+              {isProfitLossView ? "📈" : "🗑️"}
+            </span>
           </div>
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
               <h1 style={styles.title}>
-                {isRestaurant ? "Profit, Loss & Kitchen Waste" : "Profit, Loss & Waste Tracking"}
+                {isProfitLossView
+                  ? isRestaurant
+                    ? "Restaurant Profit & Loss Tracking"
+                    : "Profit & Loss Tracking"
+                  : isRestaurant
+                  ? "Kitchen Waste Tracking"
+                  : "Waste & Spoilage Tracking"}
               </h1>
               <span style={isRestaurant ? styles.restaurantBadge : styles.shopBadge}>
                 {isRestaurant ? "🍳 Restaurant / Kitchen" : "🏪 Retail Shop"}
               </span>
-              <span style={styles.profitPillBadge}>📈 Live P&amp;L Sync</span>
+              {isProfitLossView ? (
+                <span style={styles.profitPillBadge}>📈 Live P&amp;L Sync</span>
+              ) : (
+                <span style={{ ...styles.profitPillBadge, backgroundColor: "#fef2f2", color: "#dc2626", borderColor: "#fecaca" }}>
+                  🗑️ Shrinkage &amp; Loss Monitor
+                </span>
+              )}
               {resolvedActiveTerminal && (
                 <span style={{
                   backgroundColor: "#f0fdf4",
@@ -721,17 +760,29 @@ export default function WasteManagement({
               )}
             </div>
             <p style={styles.subtitle}>
-              Track sales revenue, gross &amp; net profit alongside product spoilage, kitchen errors, and inventory loss.
+              {isProfitLossView
+                ? "Track sales revenue, item cost (COGS), gross margin, and net profit after waste deductions."
+                : "Monitor product spoilage, expired stock, kitchen prep errors, and inventory financial loss."}
             </p>
           </div>
         </div>
 
         <div style={styles.headerActions}>
+          {onNavigateTab && (
+            <button
+              type="button"
+              onClick={() => onNavigateTab(isProfitLossView ? "waste" : "profit_loss")}
+              style={styles.secondaryBtn}
+            >
+              <span>{isProfitLossView ? "🗑️ Go to Waste Tracking" : "📈 Go to Profit & Loss"}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={handleExportCsv}
             style={styles.secondaryBtn}
-            title="Download CSV for the active report tab"
+            title="Download CSV for the active report"
           >
             <span>📥 Export CSV</span>
           </button>
@@ -740,32 +791,36 @@ export default function WasteManagement({
             type="button"
             onClick={handlePrint}
             style={styles.secondaryBtn}
-            title="Print Profit, Loss & Waste Report"
+            title={isProfitLossView ? "Print Profit & Loss Report" : "Print Waste Report"}
           >
             <span>🖨️ Print Report</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setProfitError("");
-              setShowProfitModal(true);
-            }}
-            style={styles.profitPrimaryBtn}
-          >
-            <span>+ Log Sale / Profit</span>
-          </button>
+          {!isWasteView && (
+            <button
+              type="button"
+              onClick={() => {
+                setProfitError("");
+                setShowProfitModal(true);
+              }}
+              style={styles.profitPrimaryBtn}
+            >
+              <span>+ Log Sale / Profit</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setErrorMessage("");
-              setShowLogModal(true);
-            }}
-            style={styles.primaryBtn}
-          >
-            <span>+ Log Wastage / Spoilage</span>
-          </button>
+          {!isProfitLossView && (
+            <button
+              type="button"
+              onClick={() => {
+                setErrorMessage("");
+                setShowLogModal(true);
+              }}
+              style={styles.primaryBtn}
+            >
+              <span>+ Log Wastage / Spoilage</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -831,282 +886,352 @@ export default function WasteManagement({
           </div>
           <span style={{ fontSize: "11.5px", fontWeight: "700", color: "#64748b" }}>
             {resolvedActiveTerminal
-              ? `Showing P&L & wastage exclusively for ${resolvedActiveTerminal.name}`
-              : "Showing consolidated P&L & wastage across all terminals"}
+              ? `Showing ${isProfitLossView ? "P&L" : "wastage"} exclusively for ${resolvedActiveTerminal.name}`
+              : `Showing consolidated ${isProfitLossView ? "P&L" : "wastage"} across all terminals`}
           </span>
         </div>
       )}
 
-      {/* 4 P&L + WASTE KPI SUMMARY CARDS (Respects active time filter) */}
-      <div style={styles.kpiGrid}>
-        {/* KPI 1: Net Profit (After Waste) */}
-        <div
-          style={{
-            ...styles.kpiCard,
-            borderLeft: `4px solid ${pnlStats.netProfit >= 0 ? "#10b981" : "#ef4444"}`,
-          }}
-        >
-          <div style={styles.kpiTop}>
-            <span style={styles.kpiLabel}>Net Profit (After Waste)</span>
-            <span style={styles.kpiIcon}>{pnlStats.netProfit >= 0 ? "📈" : "📉"}</span>
-          </div>
+      {/* 4 KPI SUMMARY CARDS */}
+      {!isWasteView ? (
+        <div style={styles.kpiGrid}>
+          {/* KPI 1: Net Profit (After Waste) */}
           <div
             style={{
-              ...styles.kpiValue,
-              color: pnlStats.netProfit >= 0 ? "#059669" : "#ef4444",
+              ...styles.kpiCard,
+              borderLeft: `4px solid ${pnlStats.netProfit >= 0 ? "#10b981" : "#ef4444"}`,
             }}
           >
-            {pnlStats.netProfit < 0 ? "-" : ""}₹{formatINR(Math.abs(pnlStats.netProfit))}
-          </div>
-          <div style={styles.kpiSub}>
-            Margin: <strong>{pnlStats.profitMarginPct}%</strong> • Today: ₹{formatINR(pnlStats.todayNetProfit)}
-          </div>
-        </div>
-
-        {/* KPI 2: Total Revenue (Sales) */}
-        <div style={{ ...styles.kpiCard, borderLeft: "4px solid #3b82f6" }}>
-          <div style={styles.kpiTop}>
-            <span style={styles.kpiLabel}>Sales Revenue</span>
-            <span style={styles.kpiIcon}>💰</span>
-          </div>
-          <div style={{ ...styles.kpiValue, color: "#2563eb" }}>
-            ₹{formatINR(pnlStats.revenue)}
-          </div>
-          <div style={styles.kpiSub}>
-            {pnlStats.ordersCount} bills • Today: ₹{formatINR(pnlStats.todayRevenue)}
-          </div>
-        </div>
-
-        {/* KPI 3: Gross Profit (Before Waste) */}
-        <div style={{ ...styles.kpiCard, borderLeft: "4px solid #0d9488" }}>
-          <div style={styles.kpiTop}>
-            <span style={styles.kpiLabel}>Gross Profit (Before Waste)</span>
-            <span style={styles.kpiIcon}>💹</span>
-          </div>
-          <div style={{ ...styles.kpiValue, color: "#0f766e" }}>
-            ₹{formatINR(pnlStats.grossProfit)}
-          </div>
-          <div style={styles.kpiSub}>
-            Item Cost (COGS): ₹{formatINR(pnlStats.cogs)} • Month: ₹{formatINR(pnlStats.monthGrossProfit)}
-          </div>
-        </div>
-
-        {/* KPI 4: Waste & Spoilage Loss */}
-        <div style={{ ...styles.kpiCard, borderLeft: "4px solid #ef4444" }}>
-          <div style={styles.kpiTop}>
-            <span style={styles.kpiLabel}>Waste &amp; Spoilage Loss</span>
-            <span style={styles.kpiIcon}>💸</span>
-          </div>
-          <div style={{ ...styles.kpiValue, color: "#ef4444" }}>
-            ₹{formatINR(pnlStats.wasteLoss)}
-          </div>
-          <div style={styles.kpiSub}>
-            Today: ₹{formatINR(stats.todayLoss)} • Lifetime: ₹{formatINR(stats.totalLoss)} ({stats.totalQuantity} units)
-          </div>
-        </div>
-      </div>
-
-      {/* PROFIT vs WASTE BREAKDOWN BAR */}
-      <div style={styles.pnlBannerCard}>
-        <div style={styles.pnlBannerTop}>
-          <div>
-            <span style={styles.pnlBannerTitle}>Revenue Allocation &amp; Profit Health</span>
-            <span style={styles.pnlBannerSub}>
-              {" "}
-              (COGS + Waste Loss vs Net Profit)
-            </span>
-          </div>
-          <div style={styles.pnlQuickPills}>
-            <span style={styles.pnlQuickPillGreen}>
-              Today Net: {pnlStats.todayNetProfit < 0 ? "-" : "+"}₹{formatINR(Math.abs(pnlStats.todayNetProfit))}
-            </span>
-            <span style={styles.pnlQuickPillBlue}>
-              This Month Net: {pnlStats.monthNetProfit < 0 ? "-" : "+"}₹{formatINR(Math.abs(pnlStats.monthNetProfit))}
-            </span>
-            <span style={styles.pnlQuickPillRed}>
-              Waste Impact: {pnlStats.wasteImpactPct}% of sales
-            </span>
-          </div>
-        </div>
-
-        {pnlStats.revenue > 0 ? (
-          <>
-            <div style={styles.stackedBarBg}>
-              <div
-                style={{
-                  ...styles.stackedBarSegment,
-                  width: `${Math.min(100, Math.max(0, (pnlStats.cogs / pnlStats.revenue) * 100))}%`,
-                  backgroundColor: "#f59e0b",
-                }}
-                title={`Item Cost (COGS): ₹${formatINR(pnlStats.cogs)}`}
-              />
-              <div
-                style={{
-                  ...styles.stackedBarSegment,
-                  width: `${Math.min(100, Math.max(0, (pnlStats.wasteLoss / pnlStats.revenue) * 100))}%`,
-                  backgroundColor: "#ef4444",
-                }}
-                title={`Waste & Spoilage Loss: ₹${formatINR(pnlStats.wasteLoss)}`}
-              />
-              <div
-                style={{
-                  ...styles.stackedBarSegment,
-                  width: `${Math.min(100, Math.max(0, (Math.max(0, pnlStats.netProfit) / pnlStats.revenue) * 100))}%`,
-                  backgroundColor: "#10b981",
-                }}
-                title={`Net Profit: ₹${formatINR(pnlStats.netProfit)}`}
-              />
+            <div style={styles.kpiTop}>
+              <span style={styles.kpiLabel}>Net Profit (After Waste)</span>
+              <span style={styles.kpiIcon}>{pnlStats.netProfit >= 0 ? "📈" : "📉"}</span>
             </div>
-            <div style={styles.stackedLegend}>
-              <span style={styles.legendItem}>
-                <span style={{ ...styles.legendDot, backgroundColor: "#f59e0b" }} />
-                Item Cost (COGS): ₹{formatINR(pnlStats.cogs)}
+            <div
+              style={{
+                ...styles.kpiValue,
+                color: pnlStats.netProfit >= 0 ? "#059669" : "#ef4444",
+              }}
+            >
+              {pnlStats.netProfit < 0 ? "-" : ""}₹{formatINR(Math.abs(pnlStats.netProfit))}
+            </div>
+            <div style={styles.kpiSub}>
+              Margin: <strong>{pnlStats.profitMarginPct}%</strong> • Today: ₹{formatINR(pnlStats.todayNetProfit)}
+            </div>
+          </div>
+
+          {/* KPI 2: Total Revenue (Sales) */}
+          <div style={{ ...styles.kpiCard, borderLeft: "4px solid #3b82f6" }}>
+            <div style={styles.kpiTop}>
+              <span style={styles.kpiLabel}>Sales Revenue</span>
+              <span style={styles.kpiIcon}>💰</span>
+            </div>
+            <div style={{ ...styles.kpiValue, color: "#2563eb" }}>
+              ₹{formatINR(pnlStats.revenue)}
+            </div>
+            <div style={styles.kpiSub}>
+              {pnlStats.ordersCount} bills • Today: ₹{formatINR(pnlStats.todayRevenue)}
+            </div>
+          </div>
+
+          {/* KPI 3: Gross Profit (Before Waste) */}
+          <div style={{ ...styles.kpiCard, borderLeft: "4px solid #0d9488" }}>
+            <div style={styles.kpiTop}>
+              <span style={styles.kpiLabel}>Gross Profit (Before Waste)</span>
+              <span style={styles.kpiIcon}>💹</span>
+            </div>
+            <div style={{ ...styles.kpiValue, color: "#0f766e" }}>
+              ₹{formatINR(pnlStats.grossProfit)}
+            </div>
+            <div style={styles.kpiSub}>
+              Item Cost (COGS): ₹{formatINR(pnlStats.cogs)} • Month: ₹{formatINR(pnlStats.monthGrossProfit)}
+            </div>
+          </div>
+
+          {/* KPI 4: Waste Deduction */}
+          <div style={{ ...styles.kpiCard, borderLeft: "4px solid #ef4444" }}>
+            <div style={styles.kpiTop}>
+              <span style={styles.kpiLabel}>Waste Deducted from Profit</span>
+              <span style={styles.kpiIcon}>💸</span>
+            </div>
+            <div style={{ ...styles.kpiValue, color: "#ef4444" }}>
+              ₹{formatINR(pnlStats.wasteLoss)}
+            </div>
+            <div style={styles.kpiSub}>
+              Waste Impact: <strong>{pnlStats.wasteImpactPct}%</strong> of sales • Today: ₹{formatINR(stats.todayLoss)}
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div style={styles.kpiGrid}>
+          {/* Waste KPI 1: Filtered Waste Loss */}
+          <div style={{ ...styles.kpiCard, borderLeft: "4px solid #ef4444" }}>
+            <div style={styles.kpiTop}>
+              <span style={styles.kpiLabel}>Waste Loss (Selected Period)</span>
+              <span style={styles.kpiIcon}>🗑️</span>
+            </div>
+            <div style={{ ...styles.kpiValue, color: "#ef4444" }}>
+              ₹{formatINR(currentViewLoss)}
+            </div>
+            <div style={styles.kpiSub}>
+              {filteredRecords.length} incident(s) • {currentViewWasteUnits} units wasted
+            </div>
+          </div>
+
+          {/* Waste KPI 2: Today's Waste Loss */}
+          <div style={{ ...styles.kpiCard, borderLeft: "4px solid #f97316" }}>
+            <div style={styles.kpiTop}>
+              <span style={styles.kpiLabel}>Today&apos;s Waste Loss</span>
+              <span style={styles.kpiIcon}>📅</span>
+            </div>
+            <div style={{ ...styles.kpiValue, color: "#ea580c" }}>
+              ₹{formatINR(stats.todayLoss)}
+            </div>
+            <div style={styles.kpiSub}>
+              {stats.todayQuantity} units wasted today
+            </div>
+          </div>
+
+          {/* Waste KPI 3: This Month's Waste Loss */}
+          <div style={{ ...styles.kpiCard, borderLeft: "4px solid #6366f1" }}>
+            <div style={styles.kpiTop}>
+              <span style={styles.kpiLabel}>This Month&apos;s Waste Loss</span>
+              <span style={styles.kpiIcon}>📆</span>
+            </div>
+            <div style={{ ...styles.kpiValue, color: "#4f46e5" }}>
+              ₹{formatINR(stats.monthLoss)}
+            </div>
+            <div style={styles.kpiSub}>
+              Lifetime: ₹{formatINR(stats.totalLoss)} ({stats.totalQuantity} units)
+            </div>
+          </div>
+
+          {/* Waste KPI 4: Top Waste Reason */}
+          <div style={{ ...styles.kpiCard, borderLeft: "4px solid #0d9488" }}>
+            <div style={styles.kpiTop}>
+              <span style={styles.kpiLabel}>Top Loss Reason</span>
+              <span style={styles.kpiIcon}>⚠️</span>
+            </div>
+            <div style={{ ...styles.kpiValue, fontSize: "19px", color: "#0f172a" }}>
+              {topWasteReason.reason}
+            </div>
+            <div style={styles.kpiSub}>
+              {topWasteReason.amount > 0
+                ? `₹${formatINR(topWasteReason.amount)} (${topWasteReason.pct}% of total loss)`
+                : "No waste loss recorded yet"}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PROFIT vs WASTE BREAKDOWN BAR (Profit & Loss View) */}
+      {!isWasteView && (
+        <div style={styles.pnlBannerCard}>
+          <div style={styles.pnlBannerTop}>
+            <div>
+              <span style={styles.pnlBannerTitle}>Revenue Allocation &amp; Profit Health</span>
+              <span style={styles.pnlBannerSub}>
+                {" "}
+                (COGS + Waste Loss vs Net Profit)
               </span>
-              <span style={styles.legendItem}>
-                <span style={{ ...styles.legendDot, backgroundColor: "#ef4444" }} />
-                Waste Loss: ₹{formatINR(pnlStats.wasteLoss)}
+            </div>
+            <div style={styles.pnlQuickPills}>
+              <span style={styles.pnlQuickPillGreen}>
+                Today Net: {pnlStats.todayNetProfit < 0 ? "-" : "+"}₹{formatINR(Math.abs(pnlStats.todayNetProfit))}
               </span>
-              <span style={styles.legendItem}>
-                <span style={{ ...styles.legendDot, backgroundColor: "#10b981" }} />
-                Net Profit: ₹{formatINR(pnlStats.netProfit)} ({pnlStats.profitMarginPct}%)
+              <span style={styles.pnlQuickPillBlue}>
+                This Month Net: {pnlStats.monthNetProfit < 0 ? "-" : "+"}₹{formatINR(Math.abs(pnlStats.monthNetProfit))}
               </span>
+              <span style={styles.pnlQuickPillRed}>
+                Waste Impact: {pnlStats.wasteImpactPct}% of sales
+              </span>
+            </div>
+          </div>
+
+          {pnlStats.revenue > 0 ? (
+            <>
+              <div style={styles.stackedBarBg}>
+                <div
+                  style={{
+                    ...styles.stackedBarSegment,
+                    width: `${Math.min(100, Math.max(0, (pnlStats.cogs / pnlStats.revenue) * 100))}%`,
+                    backgroundColor: "#f59e0b",
+                  }}
+                  title={`Item Cost (COGS): ₹${formatINR(pnlStats.cogs)}`}
+                />
+                <div
+                  style={{
+                    ...styles.stackedBarSegment,
+                    width: `${Math.min(100, Math.max(0, (pnlStats.wasteLoss / pnlStats.revenue) * 100))}%`,
+                    backgroundColor: "#ef4444",
+                  }}
+                  title={`Waste & Spoilage Loss: ₹${formatINR(pnlStats.wasteLoss)}`}
+                />
+                <div
+                  style={{
+                    ...styles.stackedBarSegment,
+                    width: `${Math.min(100, Math.max(0, (Math.max(0, pnlStats.netProfit) / pnlStats.revenue) * 100))}%`,
+                    backgroundColor: "#10b981",
+                  }}
+                  title={`Net Profit: ₹${formatINR(pnlStats.netProfit)}`}
+                />
+              </div>
+              <div style={styles.stackedLegend}>
+                <span style={styles.legendItem}>
+                  <span style={{ ...styles.legendDot, backgroundColor: "#f59e0b" }} />
+                  Item Cost (COGS): ₹{formatINR(pnlStats.cogs)}
+                </span>
+                <span style={styles.legendItem}>
+                  <span style={{ ...styles.legendDot, backgroundColor: "#ef4444" }} />
+                  Waste Loss: ₹{formatINR(pnlStats.wasteLoss)}
+                </span>
+                <span style={styles.legendItem}>
+                  <span style={{ ...styles.legendDot, backgroundColor: "#10b981" }} />
+                  Net Profit: ₹{formatINR(pnlStats.netProfit)} ({pnlStats.profitMarginPct}%)
+                </span>
+              </div>
+            </>
+          ) : (
+            <div style={{ fontSize: "12px", color: "#64748b", marginTop: "6px" }}>
+              Record a POS bill or tap <strong>+ Log Sale / Profit</strong> to visualize your Revenue vs. Cost vs. Waste breakdown.
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* VISUAL INSIGHTS CARDS */}
+      <div style={styles.analyticsGrid}>
+        {/* Analytics 1 & 2: Profit & Loss Insights */}
+        {!isWasteView && (
+          <>
+            <div style={styles.analyticsCard}>
+              <div style={styles.cardHeader}>
+                <h3 style={styles.cardTitle}>🏆 Top 5 Most Profitable Items</h3>
+                <span style={styles.cardHint}>Highest gross profit generators</span>
+              </div>
+              <div style={styles.topItemsList}>
+                {pnlStats.topProfitItems.length === 0 ? (
+                  <div style={styles.emptyNotice}>No sales profit data for this period yet.</div>
+                ) : (
+                  pnlStats.topProfitItems.map((item, idx) => (
+                    <div key={idx} style={styles.topItemRow}>
+                      <div style={{ ...styles.rankBadge, backgroundColor: "#10b981" }}>#{idx + 1}</div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={styles.topItemName}>{item.name}</div>
+                        <div style={styles.topItemSub}>
+                          Sold: {item.qtySold} • Revenue: ₹{formatINR(item.revenue)} • Margin: {item.marginPct}%
+                        </div>
+                      </div>
+                      <div style={styles.topItemProfit}>+₹{formatINR(item.grossProfit)}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            <div style={styles.analyticsCard}>
+              <div style={styles.cardHeader}>
+                <h3 style={styles.cardTitle}>⚖️ Daily Net Profit vs. Waste</h3>
+                <span style={styles.cardHint}>Latest active days at a glance</span>
+              </div>
+              <div style={styles.topItemsList}>
+                {pnlStats.dailyTrend.length === 0 ? (
+                  <div style={styles.emptyNotice}>No daily profit or waste activity yet.</div>
+                ) : (
+                  pnlStats.dailyTrend.slice(0, 5).map((day) => (
+                    <div key={day.dateKey} style={styles.topItemRow}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={styles.topItemName}>{day.dateLabel}</div>
+                        <div style={styles.topItemSub}>
+                          Sales: ₹{formatINR(day.revenue)} • Gross: ₹{formatINR(day.grossProfit)} • Waste:{" "}
+                          <span style={{ color: "#ef4444", fontWeight: "600" }}>
+                            -₹{formatINR(day.wasteLoss)}
+                          </span>
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          ...styles.topItemProfit,
+                          color: day.netProfit >= 0 ? "#059669" : "#ef4444",
+                        }}
+                      >
+                        {day.netProfit >= 0 ? "+" : "-"}₹{formatINR(Math.abs(day.netProfit))}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
           </>
-        ) : (
-          <div style={{ fontSize: "12px", color: "#64748b", marginTop: "6px" }}>
-            Record a POS bill or tap <strong>+ Log Sale / Profit</strong> to visualize your Revenue vs. Cost vs. Waste breakdown.
-          </div>
         )}
-      </div>
 
-      {/* 4 VISUAL INSIGHTS CARDS (PROFIT + WASTE) */}
-      <div style={styles.analyticsGrid}>
-        {/* Analytics 1: Top 5 Profitable Items */}
-        <div style={styles.analyticsCard}>
-          <div style={styles.cardHeader}>
-            <h3 style={styles.cardTitle}>🏆 Top 5 Most Profitable Items</h3>
-            <span style={styles.cardHint}>Highest gross profit generators</span>
-          </div>
-          <div style={styles.topItemsList}>
-            {pnlStats.topProfitItems.length === 0 ? (
-              <div style={styles.emptyNotice}>No sales profit data for this period yet.</div>
-            ) : (
-              pnlStats.topProfitItems.map((item, idx) => (
-                <div key={idx} style={styles.topItemRow}>
-                  <div style={{ ...styles.rankBadge, backgroundColor: "#10b981" }}>#{idx + 1}</div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={styles.topItemName}>{item.name}</div>
-                    <div style={styles.topItemSub}>
-                      Sold: {item.qtySold} • Revenue: ₹{formatINR(item.revenue)} • Margin: {item.marginPct}%
-                    </div>
-                  </div>
-                  <div style={styles.topItemProfit}>+₹{formatINR(item.grossProfit)}</div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
+        {/* Analytics 3 & 4: Waste Insights */}
+        {!isProfitLossView && (
+          <>
+            <div style={styles.analyticsCard}>
+              <div style={styles.cardHeader}>
+                <h3 style={styles.cardTitle}>📊 Waste Loss by Reason Breakdown</h3>
+                <span style={styles.cardHint}>Where is money being lost?</span>
+              </div>
+              <div style={styles.reasonList}>
+                {Object.keys(stats.byReason).length === 0 ? (
+                  <div style={styles.emptyNotice}>No loss breakdown recorded yet.</div>
+                ) : (
+                  Object.entries(stats.byReason)
+                    .sort((a, b) => b[1] - a[1])
+                    .map(([reason, amount]) => {
+                      const pct = stats.totalLoss > 0 ? (amount / stats.totalLoss) * 100 : 0;
+                      const reasonObj = WASTE_REASONS.find((r) => r.label === reason);
+                      return (
+                        <div key={reason} style={styles.reasonRow}>
+                          <div style={styles.reasonMeta}>
+                            <span style={{ fontSize: "16px" }}>{reasonObj?.icon || "⚠️"}</span>
+                            <span style={styles.reasonName}>{reason}</span>
+                            <span style={styles.reasonAmount}>
+                              ₹{amount.toFixed(2)} ({pct.toFixed(1)}%)
+                            </span>
+                          </div>
+                          <div style={styles.progressBarBg}>
+                            <div
+                              style={{
+                                ...styles.progressBarFill,
+                                width: `${Math.min(100, Math.max(4, pct))}%`,
+                                backgroundColor: pct > 40 ? "#ef4444" : pct > 20 ? "#f97316" : "#3b82f6",
+                              }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })
+                )}
+              </div>
+            </div>
 
-        {/* Analytics 2: Recent Daily Profit vs Waste */}
-        <div style={styles.analyticsCard}>
-          <div style={styles.cardHeader}>
-            <h3 style={styles.cardTitle}>⚖️ Daily Net Profit vs. Waste</h3>
-            <span style={styles.cardHint}>Latest active days at a glance</span>
-          </div>
-          <div style={styles.topItemsList}>
-            {pnlStats.dailyTrend.length === 0 ? (
-              <div style={styles.emptyNotice}>No daily profit or waste activity yet.</div>
-            ) : (
-              pnlStats.dailyTrend.slice(0, 5).map((day) => (
-                <div key={day.dateKey} style={styles.topItemRow}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={styles.topItemName}>{day.dateLabel}</div>
-                    <div style={styles.topItemSub}>
-                      Sales: ₹{formatINR(day.revenue)} • Gross: ₹{formatINR(day.grossProfit)} • Waste:{" "}
-                      <span style={{ color: "#ef4444", fontWeight: "600" }}>
-                        -₹{formatINR(day.wasteLoss)}
-                      </span>
-                    </div>
-                  </div>
-                  <div
-                    style={{
-                      ...styles.topItemProfit,
-                      color: day.netProfit >= 0 ? "#059669" : "#ef4444",
-                    }}
-                  >
-                    {day.netProfit >= 0 ? "+" : "-"}₹{formatINR(Math.abs(day.netProfit))}
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
-
-        {/* Analytics 3: Reason Breakdown */}
-        <div style={styles.analyticsCard}>
-          <div style={styles.cardHeader}>
-            <h3 style={styles.cardTitle}>📊 Waste Loss by Reason Breakdown</h3>
-            <span style={styles.cardHint}>Where is money being lost?</span>
-          </div>
-          <div style={styles.reasonList}>
-            {Object.keys(stats.byReason).length === 0 ? (
-              <div style={styles.emptyNotice}>No loss breakdown recorded yet.</div>
-            ) : (
-              Object.entries(stats.byReason)
-                .sort((a, b) => b[1] - a[1])
-                .map(([reason, amount]) => {
-                  const pct = stats.totalLoss > 0 ? (amount / stats.totalLoss) * 100 : 0;
-                  const reasonObj = WASTE_REASONS.find((r) => r.label === reason);
-                  return (
-                    <div key={reason} style={styles.reasonRow}>
-                      <div style={styles.reasonMeta}>
-                        <span style={{ fontSize: "16px" }}>{reasonObj?.icon || "⚠️"}</span>
-                        <span style={styles.reasonName}>{reason}</span>
-                        <span style={styles.reasonAmount}>
-                          ₹{amount.toFixed(2)} ({pct.toFixed(1)}%)
-                        </span>
+            <div style={styles.analyticsCard}>
+              <div style={styles.cardHeader}>
+                <h3 style={styles.cardTitle}>🔥 Top 5 High-Loss Items (Pareto Impact)</h3>
+                <span style={styles.cardHint}>Items causing the biggest expense</span>
+              </div>
+              <div style={styles.topItemsList}>
+                {stats.topLossItems.length === 0 ? (
+                  <div style={styles.emptyNotice}>No item loss records yet.</div>
+                ) : (
+                  stats.topLossItems.map((item, idx) => (
+                    <div key={idx} style={styles.topItemRow}>
+                      <div style={styles.rankBadge}>#{idx + 1}</div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={styles.topItemName}>{item.name}</div>
+                        <div style={styles.topItemSub}>
+                          Category: {item.category} • Wasted: {item.totalQuantity} {item.unitType}
+                        </div>
                       </div>
-                      <div style={styles.progressBarBg}>
-                        <div
-                          style={{
-                            ...styles.progressBarFill,
-                            width: `${Math.min(100, Math.max(4, pct))}%`,
-                            backgroundColor: pct > 40 ? "#ef4444" : pct > 20 ? "#f97316" : "#3b82f6",
-                          }}
-                        />
-                      </div>
+                      <div style={styles.topItemLoss}>- ₹{item.totalLoss.toFixed(2)}</div>
                     </div>
-                  );
-                })
-            )}
-          </div>
-        </div>
-
-        {/* Analytics 4: Top Financial Loss Products (Pareto 80/20) */}
-        <div style={styles.analyticsCard}>
-          <div style={styles.cardHeader}>
-            <h3 style={styles.cardTitle}>🔥 Top 5 High-Loss Items (Pareto Impact)</h3>
-            <span style={styles.cardHint}>Items causing the biggest expense</span>
-          </div>
-          <div style={styles.topItemsList}>
-            {stats.topLossItems.length === 0 ? (
-              <div style={styles.emptyNotice}>No item loss records yet.</div>
-            ) : (
-              stats.topLossItems.map((item, idx) => (
-                <div key={idx} style={styles.topItemRow}>
-                  <div style={styles.rankBadge}>#{idx + 1}</div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={styles.topItemName}>{item.name}</div>
-                    <div style={styles.topItemSub}>
-                      Category: {item.category} • Wasted: {item.totalQuantity} {item.unitType}
-                    </div>
-                  </div>
-                  <div style={styles.topItemLoss}>- ₹{item.totalLoss.toFixed(2)}</div>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
       {/* FILTER & SEARCH CONTROLS */}
@@ -1143,7 +1268,11 @@ export default function WasteManagement({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by product, bill no, customer, or reason..."
+            placeholder={
+              isProfitLossView
+                ? "Search by product, bill no, or customer..."
+                : "Search by item name, category, reason, or notes..."
+            }
             style={styles.searchInput}
           />
           {searchQuery && (
@@ -1153,8 +1282,8 @@ export default function WasteManagement({
           )}
         </div>
 
-        {/* Waste-specific dropdowns shown when viewing Waste Log */}
-        {activeLedgerTab === "waste" && (
+        {/* Waste-specific dropdowns */}
+        {effectiveLedgerTab === "waste" && (
           <>
             <select
               value={reasonFilter}
@@ -1188,53 +1317,67 @@ export default function WasteManagement({
       {/* LEDGER VIEW TABS + SUMMARY */}
       <div style={styles.ledgerTabBar}>
         <div style={styles.ledgerTabs}>
-          <button
-            type="button"
-            onClick={() => setActiveLedgerTab("daily")}
-            style={{
-              ...styles.ledgerTabBtn,
-              ...(activeLedgerTab === "daily" ? styles.ledgerTabBtnActive : {}),
-            }}
-          >
-            ⚖️ Daily P&amp;L Summary ({pnlStats.dailyTrend.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveLedgerTab("sales")}
-            style={{
-              ...styles.ledgerTabBtn,
-              ...(activeLedgerTab === "sales" ? styles.ledgerTabBtnActive : {}),
-            }}
-          >
-            💰 Profit &amp; Sales Log ({pnlStats.filteredSales.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveLedgerTab("waste")}
-            style={{
-              ...styles.ledgerTabBtn,
-              ...(activeLedgerTab === "waste" ? styles.ledgerTabBtnActive : {}),
-            }}
-          >
-            🗑️ Waste &amp; Loss Log ({filteredRecords.length})
-          </button>
+          {!isWasteView && (
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveLedgerTab("daily")}
+                style={{
+                  ...styles.ledgerTabBtn,
+                  ...(effectiveLedgerTab === "daily" ? styles.ledgerTabBtnActive : {}),
+                }}
+              >
+                ⚖️ Daily P&amp;L Summary ({pnlStats.dailyTrend.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveLedgerTab("sales")}
+                style={{
+                  ...styles.ledgerTabBtn,
+                  ...(effectiveLedgerTab === "sales" ? styles.ledgerTabBtnActive : {}),
+                }}
+              >
+                💰 Profit &amp; Sales Log ({pnlStats.filteredSales.length})
+              </button>
+            </>
+          )}
+          {!isProfitLossView && (
+            <button
+              type="button"
+              onClick={() => setActiveLedgerTab("waste")}
+              style={{
+                ...styles.ledgerTabBtn,
+                ...(effectiveLedgerTab === "waste" ? styles.ledgerTabBtnActive : {}),
+              }}
+            >
+              🗑️ Waste &amp; Loss Log ({filteredRecords.length})
+            </button>
+          )}
         </div>
 
         <div style={styles.filterSummary}>
-          <span>
-            Net Profit:{" "}
-            <strong style={{ color: pnlStats.netProfit >= 0 ? "#059669" : "#ef4444" }}>
-              {pnlStats.netProfit < 0 ? "-" : "+"}₹{formatINR(Math.abs(pnlStats.netProfit))}
-            </strong>{" "}
-            • Sales: <strong style={{ color: "#2563eb" }}>₹{formatINR(pnlStats.revenue)}</strong> • Waste:{" "}
-            <strong style={{ color: "#ef4444" }}>₹{formatINR(currentViewLoss)}</strong>
-          </span>
+          {isWasteView ? (
+            <span>
+              Filtered Incidents: <strong>{filteredRecords.length}</strong> • Units:{" "}
+              <strong>{currentViewWasteUnits}</strong> • Total Loss:{" "}
+              <strong style={{ color: "#ef4444" }}>₹{formatINR(currentViewLoss)}</strong>
+            </span>
+          ) : (
+            <span>
+              Net Profit:{" "}
+              <strong style={{ color: pnlStats.netProfit >= 0 ? "#059669" : "#ef4444" }}>
+                {pnlStats.netProfit < 0 ? "-" : "+"}₹{formatINR(Math.abs(pnlStats.netProfit))}
+              </strong>{" "}
+              • Sales: <strong style={{ color: "#2563eb" }}>₹{formatINR(pnlStats.revenue)}</strong> • Waste:{" "}
+              <strong style={{ color: "#ef4444" }}>₹{formatINR(currentViewLoss)}</strong>
+            </span>
+          )}
         </div>
       </div>
 
       {/* LEDGER TABLE CARD */}
       <div style={styles.tableCard}>
-        {activeLedgerTab === "daily" ? (
+        {effectiveLedgerTab === "daily" ? (
           loading && salesLoading ? (
             <div style={styles.tableLoader}>⏳ Loading profit &amp; waste summary...</div>
           ) : pnlStats.dailyTrend.length === 0 ? (
@@ -1257,16 +1400,18 @@ export default function WasteManagement({
                 >
                   + Log Sale / Profit
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setErrorMessage("");
-                    setShowLogModal(true);
-                  }}
-                  style={styles.primaryBtn}
-                >
-                  + Log Wastage Now
-                </button>
+                {!isProfitLossView && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setErrorMessage("");
+                      setShowLogModal(true);
+                    }}
+                    style={styles.primaryBtn}
+                  >
+                    + Log Wastage Now
+                  </button>
+                )}
               </div>
             </div>
           ) : (
@@ -1321,7 +1466,7 @@ export default function WasteManagement({
               </table>
             </div>
           )
-        ) : activeLedgerTab === "sales" ? (
+        ) : effectiveLedgerTab === "sales" ? (
           salesLoading ? (
             <div style={styles.tableLoader}>⏳ Loading sales &amp; profit records...</div>
           ) : pnlStats.filteredSales.length === 0 ? (

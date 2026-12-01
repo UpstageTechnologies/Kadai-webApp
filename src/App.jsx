@@ -106,6 +106,14 @@ export default function App() {
           }
         />
         <Route
+          path="/profit-loss"
+          element={
+            <ProtectedRoute authSession={authSession} ownerOnly>
+              <Dashboard key="profit_loss" initialTab="profit_loss" />
+            </ProtectedRoute>
+          }
+        />
+        <Route
           path="/waste"
           element={
             <ProtectedRoute authSession={authSession} ownerOnly>
@@ -150,6 +158,22 @@ export default function App() {
           element={
             <ProtectedRoute authSession={authSession} ownerOnly>
               <Dashboard key="terminals" initialTab="terminals" />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/counters"
+          element={
+            <ProtectedRoute authSession={authSession} ownerOnly>
+              <Dashboard key="counters" initialTab="counters" />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/shift-handover"
+          element={
+            <ProtectedRoute authSession={authSession} allowedRoles={[...posStaffRoles, ROLE_IDS.PHARMACIST]}>
+              <Dashboard key="shift_handover" initialTab="shift_handover" />
             </ProtectedRoute>
           }
         />

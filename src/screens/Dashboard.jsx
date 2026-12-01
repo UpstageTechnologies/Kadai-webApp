@@ -15,7 +15,10 @@ import PurchaseReport from "./PurchaseReport";
 import FeedbackScreen from "./FeedbackScreen";
 import BranchManagement from "./BranchManagement";
 import TerminalManagement from "./TerminalManagement";
+import CounterManagement from "./CounterManagement";
+import ShiftHandover from "./ShiftHandover";
 import DashboardOverview from "./DashboardOverview";
+import { HANDOVER_STATUSES, subscribeShiftHandovers } from "../utils/counterShiftService";
 import { PosProductGrid } from "../components/PosProductCatalog";
 import RoomManagement from "./medical/RoomManagement";
 import LabManagement from "./medical/LabManagement";
@@ -99,9 +102,9 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
       setActiveTab("rooms");
     } else if (isLabTechnician && activeTab !== "lab") {
       setActiveTab("lab");
-    } else if (isPharmacist && activeTab !== "sales" && activeTab !== "inventory") {
+    } else if (isPharmacist && activeTab !== "sales" && activeTab !== "inventory" && activeTab !== "shift_handover") {
       setActiveTab("sales");
-    } else if (isStaff && activeTab === "terminals") {
+    } else if (isStaff && (activeTab === "terminals" || activeTab === "counters" || activeTab === "profit_loss" || activeTab === "waste")) {
       setActiveTab("sales");
     }
   }, [isWardIncharge, isLabTechnician, isPharmacist, isStaff, activeTab]);
@@ -359,6 +362,8 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
   const [showConsolidatedPnlModal, setShowConsolidatedPnlModal] = useState(false);
   const [consolidatedPnlTimeframe, setConsolidatedPnlTimeframe] = useState("all");
   const [terminalManagementInitialSubTab, setTerminalManagementInitialSubTab] = useState("overview");
+  const [shiftHandoverInitialCounterId, setShiftHandoverInitialCounterId] = useState("");
+  const [pendingHandoversCount, setPendingHandoversCount] = useState(0);
   const [isSubmittingCheckout, setIsSubmittingCheckout] = useState(false);
   const checkoutIdempotencyRef = useRef("");
   const primarySeedAttemptedRef = useRef(false);
@@ -1115,9 +1120,20 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
       }
     );
 
+    const unsubHandovers = subscribeShiftHandovers(
+      db,
+      uid,
+      (list) => {
+        const pending = list.filter((h) => h.status === HANDOVER_STATUSES.PENDING_ACCEPTANCE).length;
+        setPendingHandoversCount(pending);
+      },
+      () => {}
+    );
+
     return () => {
       unsubFloors();
       unsubTerminals();
+      unsubHandovers();
     };
   }, []);
 
@@ -4002,6 +4018,57 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                   <span>Terminal Management</span>
                 </button>
               )}
+              {!isStaff && (
+                <button
+                  type="button"
+                  onClick={() => { setActiveTab("counters"); setHamburgerOpen(false); }}
+                  style={{
+                    ...styles.drawerItem,
+                    backgroundColor: activeTab === "counters" ? "#eef2ff" : "transparent",
+                    color: activeTab === "counters" ? "#4338ca" : "#1e293b",
+                    fontWeight: activeTab === "counters" ? "800" : "700",
+                  }}
+                >
+                  <span>🧾</span>
+                  <span>Counter Management</span>
+                </button>
+              )}
+              {(!isStaff || (!isWardIncharge && !isLabTechnician)) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShiftHandoverInitialCounterId("");
+                    setActiveTab("shift_handover");
+                    setHamburgerOpen(false);
+                  }}
+                  style={{
+                    ...styles.drawerItem,
+                    backgroundColor: activeTab === "shift_handover" ? "#eef2ff" : "transparent",
+                    color: activeTab === "shift_handover" ? "#4338ca" : "#1e293b",
+                    fontWeight: activeTab === "shift_handover" ? "800" : "700",
+                    justifyContent: "space-between",
+                  }}
+                >
+                  <span style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                    <span>🔄</span>
+                    <span>Shift Handover</span>
+                  </span>
+                  {pendingHandoversCount > 0 && (
+                    <span
+                      style={{
+                        fontSize: "11px",
+                        fontWeight: "800",
+                        padding: "2px 8px",
+                        borderRadius: "999px",
+                        backgroundColor: "#fef3c7",
+                        color: "#b45309",
+                      }}
+                    >
+                      {pendingHandoversCount} Pending
+                    </span>
+                  )}
+                </button>
+              )}
 
               {!isStaff && (
                 <>
@@ -4047,6 +4114,19 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                   </button>
                   <button
                     type="button"
+                    onClick={() => { setActiveTab("profit_loss"); setHamburgerOpen(false); }}
+                    style={{
+                      ...styles.drawerItem,
+                      backgroundColor: activeTab === "profit_loss" ? "#fff7ed" : "transparent",
+                      color: activeTab === "profit_loss" ? "#ea580c" : "#1e293b",
+                      fontWeight: activeTab === "profit_loss" ? "800" : "600",
+                    }}
+                  >
+                    <span>📈</span>
+                    <span>Profit &amp; Loss Tracking</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => { setActiveTab("waste"); setHamburgerOpen(false); }}
                     style={{
                       ...styles.drawerItem,
@@ -4056,7 +4136,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                     }}
                   >
                     <span>🗑️</span>
-                    <span>Waste &amp; Loss Tracking</span>
+                    <span>Waste Tracking</span>
                   </button>
                   <button
                     type="button"
@@ -4877,6 +4957,31 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
           />
         )}
 
+        {/* COUNTER MANAGEMENT TAB */}
+        {activeTab === "counters" && !isStaff && (
+          <CounterManagement
+            userProfile={userProfile}
+            floorsList={floorsList}
+            terminalsList={terminalsList}
+            onOpenShiftHandover={(counter) => {
+              setShiftHandoverInitialCounterId(counter?.id || "");
+              setActiveTab("shift_handover");
+            }}
+            onBack={() => setActiveTab("sales")}
+          />
+        )}
+
+        {/* SHIFT HANDOVER TAB */}
+        {activeTab === "shift_handover" && (!isStaff || (!isWardIncharge && !isLabTechnician)) && (
+          <ShiftHandover
+            userProfile={userProfile}
+            initialCounterId={shiftHandoverInitialCounterId}
+            heldOrdersCount={terminalHeldOrders.length}
+            onOpenCounterManagement={!isStaff ? () => setActiveTab("counters") : undefined}
+            onBack={() => setActiveTab("sales")}
+          />
+        )}
+
         {/* PROFILE PAGE TAB */}
         {activeTab === "profile" && (
           <Profile 
@@ -4993,9 +5098,29 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
           />
         )}
 
-        {/* PROFIT, LOSS & WASTE MANAGEMENT TAB (SHOP & RESTAURANT) */}
-        {activeTab === "waste" && (
+        {/* PROFIT & LOSS TRACKING TAB (SHOP & RESTAURANT) */}
+        {activeTab === "profit_loss" && !isStaff && (
           <WasteManagement
+            viewMode="profit_loss"
+            onNavigateTab={setActiveTab}
+            userProfile={userProfile}
+            isRestaurant={isRestaurant}
+            isGlobalMode={isGlobalMode}
+            activeBranchId={activeBranchId}
+            activeBranchName={activeBranchName}
+            activeTerminal={activeTerminalObj}
+            terminalsList={terminalsList}
+            primaryTerminalId={primaryTerminalObj?.id || null}
+            onSelectTerminal={handleSelectActiveTerminal}
+            onBack={() => setActiveTab("sales")}
+          />
+        )}
+
+        {/* WASTE TRACKING TAB (SHOP & RESTAURANT) */}
+        {activeTab === "waste" && !isStaff && (
+          <WasteManagement
+            viewMode="waste"
+            onNavigateTab={setActiveTab}
             userProfile={userProfile}
             isRestaurant={isRestaurant}
             isGlobalMode={isGlobalMode}

@@ -333,6 +333,69 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
+      /* ================= COUNTER MANAGEMENT & SHIFT HANDOVER ================= */
+      match /counters/{counterId} {
+        allow read: if notOtherShopOwner(userId);
+        allow create: if isShopOwnerOrMaster(userId) &&
+          request.resource.data.shopId == userId;
+        allow update: if (
+          isShopOwnerOrMaster(userId) &&
+          request.resource.data.shopId == userId
+        ) || (
+          notOtherShopOwner(userId) &&
+          request.resource.data.shopId == userId &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            "shiftStatus",
+            "currentShiftId",
+            "currentHandoverId",
+            "activeStaffId",
+            "activeStaffName",
+            "lastActionStaffId",
+            "openingFloat",
+            "currentCashInDrawer",
+            "openedAtMs",
+            "lastHandoverAtMs",
+            "lastMovementAtMs",
+            "updatedAt"
+          ]) &&
+          isActiveShopStaff(
+            userId,
+            request.resource.data.get("lastActionStaffId", resource.data.get("activeStaffId", ""))
+          )
+        );
+        allow delete: if isShopOwnerOrMaster(userId) &&
+          resource.data.shiftStatus != "open";
+
+        match /movements/{movementId} {
+          allow read: if notOtherShopOwner(userId);
+          allow create: if notOtherShopOwner(userId) &&
+            request.resource.data.shopId == userId &&
+            (
+              isShopOwnerOrMaster(userId) ||
+              isActiveShopStaff(userId, request.resource.data.staffId)
+            );
+          allow update, delete: if false;
+        }
+      }
+
+      match /shift_handovers/{handoverId} {
+        allow read: if notOtherShopOwner(userId);
+        allow create: if notOtherShopOwner(userId) &&
+          request.resource.data.shopId == userId &&
+          (
+            isShopOwnerOrMaster(userId) ||
+            isActiveShopStaff(userId, request.resource.data.outgoingStaffId)
+          );
+        allow update: if notOtherShopOwner(userId) &&
+          request.resource.data.shopId == userId &&
+          (
+            isShopOwnerOrMaster(userId) ||
+            isActiveShopStaff(userId, request.resource.data.incomingStaffId) ||
+            isActiveShopStaff(userId, request.resource.data.outgoingStaffId)
+          );
+        allow delete: if isShopOwnerOrMaster(userId);
+      }
+
       /* ================= FINANCE MANAGER & ACCOUNTING LEDGER ================= */
       match /finance_incomes/{incomeId} {
         allow read: if notOtherShopOwner(userId);
