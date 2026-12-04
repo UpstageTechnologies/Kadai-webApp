@@ -31,7 +31,7 @@ import {
 } from "../utils/subscriptionService";
 import { getDefaultPrintSettings, normalizePrintSettings, executePrint } from "../utils/printEngine";
 import { getOrderClassification, playNotificationSound, getNextDailyTokenNumber, getWhatsAppEBillUrl, notifyOwner } from "../utils/restaurantOrderService";
-import { subscribeWasteRecords, calculateWasteStats } from "../utils/wasteService";
+import { subscribeWasteRecords, calculateWasteStats, calculateProfitAndLossStats } from "../utils/wasteService";
 import { deductRecipeStock, evaluateRecipeIngredientAlerts } from "../utils/recipeStockService";
 import {
   INVENTORY_MODES,
@@ -234,6 +234,12 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
   const [currentBill, setCurrentBill] = useState([]);
   const [ordersList, setOrdersList] = useState([]);
   const [wasteRecords, setWasteRecords] = useState([]);
+  const [purchasesList, setPurchasesList] = useState([]);
+  const [allStaffList, setAllStaffList] = useState([]);
+  const [todayAttendanceMap, setTodayAttendanceMap] = useState({});
+  const [financeIncomesList, setFinanceIncomesList] = useState([]);
+  const [financeExpensesList, setFinanceExpensesList] = useState([]);
+  const [financeBankAccounts, setFinanceBankAccounts] = useState([]);
   const [statsTimeframe, setStatsTimeframe] = useState("all");
 
   // Hold Bill Feature States
@@ -962,10 +968,9 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
     });
 
     const unsubscribeDeliveryStaff = onSnapshot(staffColRef, (snap) => {
-      const dStaff = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .filter((s) => s.role === "delivery");
-      setDeliveryStaffList(dStaff);
+      const allStaff = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      setAllStaffList(allStaff);
+      setDeliveryStaffList(allStaff.filter((s) => s.role === "delivery"));
     }, (err) => {
       console.warn("Staff listener notice:", err?.message);
     });
@@ -1055,6 +1060,61 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
       unsubscribeRawInv();
     };
   }, [isRestaurant, appMode]);
+
+  // Dashboard Summary Listeners (Purchases, Today's Attendance & Finance Metrics for Owner)
+  useEffect(() => {
+    if (!currentUid || isStaff) return undefined;
+
+    const todayKey = new Date().toISOString().slice(0, 10);
+
+    const unsubPurchases = onSnapshot(
+      collection(db, "users", currentUid, "purchases"),
+      (snap) => {
+        setPurchasesList(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      () => {}
+    );
+
+    const unsubAttendance = onSnapshot(
+      doc(db, "users", currentUid, "staff_attendance", todayKey),
+      (snap) => {
+        setTodayAttendanceMap(snap.exists() ? snap.data().records || {} : {});
+      },
+      () => {}
+    );
+
+    const unsubFinIncomes = onSnapshot(
+      collection(db, "users", currentUid, "finance_incomes"),
+      (snap) => {
+        setFinanceIncomesList(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      () => {}
+    );
+
+    const unsubFinExpenses = onSnapshot(
+      collection(db, "users", currentUid, "finance_expenses"),
+      (snap) => {
+        setFinanceExpensesList(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      () => {}
+    );
+
+    const unsubFinBanks = onSnapshot(
+      collection(db, "users", currentUid, "finance_bank_accounts"),
+      (snap) => {
+        setFinanceBankAccounts(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      () => {}
+    );
+
+    return () => {
+      unsubPurchases();
+      unsubAttendance();
+      unsubFinIncomes();
+      unsubFinExpenses();
+      unsubFinBanks();
+    };
+  }, [currentUid, isStaff]);
 
   // Real-time Active Cart Sync (scoped per selected POS terminal to prevent counter collisions)
   useEffect(() => {
@@ -3207,6 +3267,266 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
     ? getGrowthText(computedAvgOrderVal, yesterdayAvg, "3.1% from yesterday")
     : "3.1% from yesterday";
 
+  const dashboardMetrics = useMemo(() => {
+    const parseAnyDate = (item) => {
+      if (!item) return null;
+      const raw = item.createdAt || item.date || item.purchaseDate || item.incomeDate || item.expenseDate;
+      if (!raw) return null;
+      if (raw?.toDate) return raw.toDate();
+      if (raw?.seconds) return new Date(raw.seconds * 1000);
+      const d = new Date(raw);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
+
+    const matchesTimeframeLocal = (item) => {
+      if (statsTimeframe !== "today") return true;
+      const d = parseAnyDate(item);
+      if (!d) return false;
+      const today = new Date();
+      return (
+        d.getFullYear() === today.getFullYear() &&
+        d.getMonth() === today.getMonth() &&
+        d.getDate() === today.getDate()
+      );
+    };
+
+    // 1. Sales payment breakdown
+    let salesCash = 0;
+    let salesUpi = 0;
+    let salesOther = 0;
+    for (const o of activeOrdersForStats) {
+      const amt = Number(o.totalAmount || o.total || 0);
+      const mode = String(o.paymentMode || o.paymentMethod || "").toLowerCase();
+      if (mode.includes("upi") || mode.includes("qr") || mode.includes("gpay") || mode.includes("phonepe")) {
+        salesUpi += amt;
+      } else if (
+        mode.includes("card") ||
+        mode.includes("credit") ||
+        mode.includes("khata") ||
+        mode.includes("bank") ||
+        mode.includes("split")
+      ) {
+        salesOther += amt;
+      } else {
+        salesCash += amt;
+      }
+    }
+
+    // 2. Purchases breakdown
+    const isCurrentPrimary =
+      activeBranchId === "main_branch" ||
+      activeBranchId === "main_default" ||
+      branchesList.find((b) => b.id === activeBranchId)?.isPrimary;
+    const isPrimaryTerm = !activeTerminalObj?.id || activeTerminalObj.id === primaryTerminalObj?.id;
+
+    let purchaseCash = 0;
+    let purchaseUpiBank = 0;
+    let purchaseCredit = 0;
+    for (const p of purchasesList) {
+      if (!p) continue;
+      if (p.branchId && p.branchId !== activeBranchId && !(isCurrentPrimary && (p.branchId === "main_default" || p.branchId === "main_branch"))) {
+        continue;
+      }
+      if (activeTerminalObj?.id) {
+        if (p.terminalId ? p.terminalId !== activeTerminalObj.id : !isPrimaryTerm) {
+          continue;
+        }
+      }
+      if (!matchesTimeframeLocal(p)) continue;
+
+      const amt = Number(p.totalAmount || p.total || 0);
+      const mode = String(p.paymentMode || "").toLowerCase();
+      const status = String(p.paymentStatus || "").toLowerCase();
+      if (status === "pending" || mode.includes("credit")) {
+        purchaseCredit += amt;
+      } else if (mode.includes("upi") || mode.includes("bank") || mode.includes("card") || mode.includes("online") || mode.includes("cheque")) {
+        purchaseUpiBank += amt;
+      } else {
+        purchaseCash += amt;
+      }
+    }
+    const purchaseTotal = purchaseCash + purchaseUpiBank + purchaseCredit;
+
+    // 3. Profit & Loss & Waste breakdown
+    const productCostMap = {};
+    for (const p of products) {
+      const c = Number(p.purchasePrice ?? p.costPrice ?? 0);
+      if (c > 0) {
+        if (p.id) productCostMap[p.id] = c;
+        const pName = (p.itemName || p.name || "").toLowerCase();
+        if (pName) productCostMap[pName] = c;
+      }
+    }
+    const recipeCostMap = {};
+    for (const r of restaurantRecipes) {
+      const c = Number(r.totalMakingCost || 0);
+      if (c > 0) {
+        if (r.productId) recipeCostMap[String(r.productId)] = c;
+        if (r.id) recipeCostMap[String(r.id)] = c;
+        if (r.productName) recipeCostMap[String(r.productName).toLowerCase()] = c;
+      }
+    }
+    const scopedWaste = wasteRecords.filter((w) => {
+      if (!activeTerminalObj?.id) return true;
+      return w.terminalId ? w.terminalId === activeTerminalObj.id : isPrimaryTerm;
+    });
+
+    const pnlStats = calculateProfitAndLossStats({
+      sales: ordersPool,
+      wasteRecords: scopedWaste,
+      productCostMap,
+      recipeCostMap,
+      timeFilter: statsTimeframe === "today" ? "today" : "all",
+    });
+
+    let wasteExpired = 0;
+    let wasteSpoilage = 0;
+    let wasteOther = 0;
+    for (const w of scopedWaste) {
+      if (!w || !matchesTimeframeLocal(w)) continue;
+      const loss = Number(w.totalLoss) || 0;
+      const reason = String(w.reason || "").toLowerCase();
+      if (reason.includes("expir")) {
+        wasteExpired += loss;
+      } else if (reason.includes("spoil") || reason.includes("rotten") || reason.includes("prep") || reason.includes("cook")) {
+        wasteSpoilage += loss;
+      } else {
+        wasteOther += loss;
+      }
+    }
+    const wasteTotalLoss = wasteExpired + wasteSpoilage + wasteOther;
+    const wasteImpactPct =
+      pnlStats.revenue > 0
+        ? pnlStats.wasteImpactPct
+        : wasteTotalLoss > 0
+        ? 100
+        : 0;
+
+    // 4. Finance & Accounting summary
+    const otherIncomeTotal = financeIncomesList
+      .filter((inc) => inc && String(inc.status || "").toLowerCase() !== "reversed" && matchesTimeframeLocal(inc))
+      .reduce((s, inc) => s + Number(inc.amount || 0), 0);
+    const operatingExpenseTotal = financeExpensesList
+      .filter((exp) => {
+        if (!exp) return false;
+        const st = String(exp.status || "").toLowerCase();
+        return st !== "rejected" && st !== "reversed" && matchesTimeframeLocal(exp);
+      })
+      .reduce((s, exp) => s + Number(exp.amount || 0), 0);
+    const bankBalanceTotal = financeBankAccounts.reduce(
+      (s, acc) => s + Number(acc.currentBalance ?? acc.openingBalance ?? 0),
+      0
+    );
+    const financeIncomeTotal = computedTotalSales + otherIncomeTotal;
+    const financeExpenseTotal = operatingExpenseTotal + purchaseTotal;
+    const financeExpenseRatioPct = financeIncomeTotal > 0 ? (financeExpenseTotal / financeIncomeTotal) * 100 : 0;
+    const financeNetMarginPct =
+      financeIncomeTotal > 0 ? ((financeIncomeTotal - financeExpenseTotal) / financeIncomeTotal) * 100 : 0;
+
+    // 5. Staff & Attendance summary
+    let presentCount = 0;
+    let halfDayCount = 0;
+    let absentOrLeaveCount = 0;
+    for (const s of allStaffList) {
+      const sId = s.staffId || s.id;
+      const rec = todayAttendanceMap[sId];
+      if (rec?.status === "present") presentCount += 1;
+      else if (rec?.status === "half_day") halfDayCount += 1;
+      else if (rec?.status === "absent" || rec?.status === "leave") absentOrLeaveCount += 1;
+    }
+    const totalStaffCount = allStaffList.length;
+    const activeStaffCount = allStaffList.filter((s) => s.status !== "inactive" && s.isActive !== false).length;
+    const attendancePct =
+      totalStaffCount > 0 ? Math.round(((presentCount + halfDayCount * 0.5) / totalStaffCount) * 100) : 0;
+    const absentPct = totalStaffCount > 0 ? Math.round((absentOrLeaveCount / totalStaffCount) * 100) : 0;
+
+    // 6. Multi-Store Branches summary
+    const totalBranchesCount = Math.max(1, branchesList.length);
+    const activeBranchesCount =
+      branchesList.length > 0 ? branchesList.filter((b) => b.status !== "inactive").length : 1;
+    const activeBranchPct = (activeBranchesCount / totalBranchesCount) * 100;
+    const branchOrdersMatched = ordersList.filter((o) => {
+      if (!o.branchId && !o.branchName) return isCurrentPrimary;
+      return o.branchId === activeBranchId || o.branchName === activeBranchName;
+    }).length;
+    const activeBranchSharePct = ordersList.length > 0 ? (branchOrdersMatched / ordersList.length) * 100 : 100;
+
+    return {
+      sales: {
+        total: computedTotalSales,
+        cash: salesCash,
+        upi: salesUpi,
+        other: salesOther,
+      },
+      purchase: {
+        total: purchaseTotal,
+        cash: purchaseCash,
+        upiBank: purchaseUpiBank,
+        credit: purchaseCredit,
+      },
+      profitLoss: {
+        revenue: pnlStats.revenue,
+        cogs: pnlStats.cogs,
+        wasteLoss: pnlStats.wasteLoss,
+        netProfit: pnlStats.netProfit,
+        profitMarginPct: pnlStats.profitMarginPct,
+      },
+      waste: {
+        totalLoss: wasteTotalLoss,
+        impactPct: wasteImpactPct,
+        expired: wasteExpired,
+        spoilage: wasteSpoilage,
+        other: wasteOther,
+      },
+      finance: {
+        incomeTotal: financeIncomeTotal,
+        expenseTotal: financeExpenseTotal,
+        expenseRatioPct: financeExpenseRatioPct,
+        netMarginPct: financeNetMarginPct,
+        bankBalanceTotal,
+        bankAccountsCount: financeBankAccounts.length,
+      },
+      staff: {
+        totalCount: totalStaffCount,
+        activeCount: activeStaffCount,
+        presentCount,
+        absentOrLeaveCount,
+        attendancePct,
+        absentPct,
+      },
+      branches: {
+        totalCount: totalBranchesCount,
+        activeCount: activeBranchesCount,
+        activePct: activeBranchPct,
+        activeBranchName: activeBranchName || "Main Branch",
+        activeBranchSharePct,
+        terminalsCount: terminalsList.length,
+        openTerminalsCount: terminalsList.filter((t) => Boolean(t.currentSessionId)).length,
+      },
+    };
+  }, [
+    statsTimeframe,
+    activeOrdersForStats,
+    computedTotalSales,
+    activeBranchId,
+    activeBranchName,
+    branchesList,
+    activeTerminalObj,
+    primaryTerminalObj,
+    purchasesList,
+    products,
+    restaurantRecipes,
+    wasteRecords,
+    ordersPool,
+    ordersList,
+    financeIncomesList,
+    financeExpensesList,
+    financeBankAccounts,
+    allStaffList,
+    todayAttendanceMap,
+    terminalsList,
+  ]);
+
   return (
     <div style={{
       ...styles.appContainer,
@@ -4075,71 +4395,6 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                   <div style={styles.drawerSectionHeader}>Management</div>
                   <button
                     type="button"
-                    onClick={() => { setHamburgerOpen(false); navigate("/finance"); }}
-                    style={{
-                      ...styles.drawerItem,
-                      backgroundColor: "#f0fdfa",
-                      color: "#0f766e",
-                      fontWeight: "800",
-                    }}
-                  >
-                    <span>💼</span>
-                    <span>Finance &amp; Accounting</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setActiveTab("staff"); setHamburgerOpen(false); }}
-                    style={{
-                      ...styles.drawerItem,
-                      backgroundColor: activeTab === "staff" ? "#fff7ed" : "transparent",
-                      color: activeTab === "staff" ? "#ea580c" : "#1e293b",
-                      fontWeight: activeTab === "staff" ? "800" : "600",
-                    }}
-                  >
-                    <span>👨‍💼</span>
-                    <span>Staff &amp; Attendance</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setActiveTab("branches"); setHamburgerOpen(false); }}
-                    style={{
-                      ...styles.drawerItem,
-                      backgroundColor: activeTab === "branches" ? "#fff7ed" : "transparent",
-                      color: activeTab === "branches" ? "#ea580c" : "#1e293b",
-                      fontWeight: activeTab === "branches" ? "800" : "600",
-                    }}
-                  >
-                    <span>🏢</span>
-                    <span>Multi-Store Branches</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setActiveTab("profit_loss"); setHamburgerOpen(false); }}
-                    style={{
-                      ...styles.drawerItem,
-                      backgroundColor: activeTab === "profit_loss" ? "#fff7ed" : "transparent",
-                      color: activeTab === "profit_loss" ? "#ea580c" : "#1e293b",
-                      fontWeight: activeTab === "profit_loss" ? "800" : "600",
-                    }}
-                  >
-                    <span>📈</span>
-                    <span>Profit &amp; Loss Tracking</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setActiveTab("waste"); setHamburgerOpen(false); }}
-                    style={{
-                      ...styles.drawerItem,
-                      backgroundColor: activeTab === "waste" ? "#fff7ed" : "transparent",
-                      color: activeTab === "waste" ? "#ea580c" : "#1e293b",
-                      fontWeight: activeTab === "waste" ? "800" : "600",
-                    }}
-                  >
-                    <span>🗑️</span>
-                    <span>Waste Tracking</span>
-                  </button>
-                  <button
-                    type="button"
                     onClick={() => { setActiveTab("settings"); setHamburgerOpen(false); }}
                     style={{
                       ...styles.drawerItem,
@@ -4197,15 +4452,14 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
             statsTimeframe={statsTimeframe}
             onOpenPnl={() => setShowConsolidatedPnlModal(true)}
             onSelectTimeframe={setStatsTimeframe}
-            products={terminalScopedProducts}
-            loading={loading}
-            isRestaurant={isRestaurant}
-            currentBill={currentBill}
-            onAddToBill={addToCurrentBill}
-            onRemoveFromBill={removeFromCurrentBill}
-            onOpenFeedback={openProductFeedbackModal}
-            getProductFeedbackData={getProductFeedbackData}
-            onOpenAddModal={openAddModal}
+            dashboardMetrics={dashboardMetrics}
+            onOpenSales={() => setActiveTab("sales")}
+            onOpenPurchases={() => setActiveTab("purchases")}
+            onOpenProfitLoss={() => setActiveTab("profit_loss")}
+            onOpenWaste={() => setActiveTab("waste")}
+            onOpenFinance={() => navigate("/finance")}
+            onOpenStaff={() => setActiveTab("staff")}
+            onOpenBranches={() => setActiveTab("branches")}
           />
         )}
 

@@ -3,6 +3,9 @@ import { collection, onSnapshot } from "firebase/firestore";
 import { db, auth } from "../utils/firebase";
 import {
   WASTE_REASONS,
+  WASTE_QUANTITY_UNITS,
+  normalizeWasteUnit,
+  convertWasteQtyToStockUnit,
   calculateWasteStats,
   calculateProfitAndLossStats,
   logWasteRecord,
@@ -114,6 +117,7 @@ export default function WasteManagement({
   const [selectedItemSource, setSelectedItemSource] = useState(isRestaurant ? "raw_materials" : "products");
   const [selectedItemId, setSelectedItemId] = useState("");
   const [wastedQty, setWastedQty] = useState("");
+  const [wasteUnit, setWasteUnit] = useState("kg");
   const [selectedReason, setSelectedReason] = useState(WASTE_REASONS[0].label);
   const [wasteNotes, setWasteNotes] = useState("");
   const [reportedByName, setReportedByName] = useState(() => localStorage.getItem("staff_name") || userProfile.name || "Owner");
@@ -333,14 +337,32 @@ export default function WasteManagement({
     return pool.find((i) => i.id === selectedItemId) || null;
   }, [selectedItemId, selectedItemSource, terminalProducts, terminalRawMaterials]);
 
+  // Effective unit options (always includes kg, gram, liter, ml, packets, boxes + item's native unit if custom)
+  const wasteUnitOptions = useMemo(() => {
+    const nativeUnit = currentSelectedItem?.unitType ? String(currentSelectedItem.unitType).trim() : "";
+    const normalizedNative = nativeUnit ? normalizeWasteUnit(nativeUnit) : "";
+    const hasNative = WASTE_QUANTITY_UNITS.some(
+      (u) => u.value === normalizedNative || u.value.toLowerCase() === nativeUnit.toLowerCase()
+    );
+    if (nativeUnit && !hasNative) {
+      return [...WASTE_QUANTITY_UNITS, { value: nativeUnit, label: nativeUnit }];
+    }
+    return WASTE_QUANTITY_UNITS;
+  }, [currentSelectedItem]);
+
+  // Stock deduction converted to item's stored stock unit (e.g. 500 gram -> 0.5 kg)
+  const modalStockDeductionQty = useMemo(() => {
+    const qty = Number(wastedQty);
+    if (!currentSelectedItem || isNaN(qty) || qty <= 0) return 0;
+    return convertWasteQtyToStockUnit(qty, wasteUnit, currentSelectedItem.unitType);
+  }, [currentSelectedItem, wastedQty, wasteUnit]);
+
   // Live calculated loss in waste modal
   const modalCalculatedLoss = useMemo(() => {
-    if (!currentSelectedItem || !wastedQty) return 0;
-    const qty = Number(wastedQty);
-    if (isNaN(qty) || qty <= 0) return 0;
+    if (!currentSelectedItem || modalStockDeductionQty <= 0) return 0;
     const cost = Number(currentSelectedItem.purchasePrice) || 0;
-    return Math.round(cost * qty * 100) / 100;
-  }, [currentSelectedItem, wastedQty]);
+    return Math.round(cost * modalStockDeductionQty * 100) / 100;
+  }, [currentSelectedItem, modalStockDeductionQty]);
 
   // Live calculated profit in profit modal
   const modalProfitPreview = useMemo(() => {
@@ -533,9 +555,13 @@ export default function WasteManagement({
       return;
     }
 
-    if (currentSelectedItem && qty > (currentSelectedItem.quantity || 0)) {
+    if (currentSelectedItem && modalStockDeductionQty > (currentSelectedItem.quantity || 0)) {
       setErrorMessage(
-        `Wasted quantity (${qty}) exceeds available stock (${currentSelectedItem.quantity} ${currentSelectedItem.unitType}).`
+        `Wasted quantity (${qty} ${wasteUnit}${
+          normalizeWasteUnit(wasteUnit) !== normalizeWasteUnit(currentSelectedItem.unitType)
+            ? ` = ${modalStockDeductionQty} ${currentSelectedItem.unitType}`
+            : ""
+        }) exceeds available stock (${currentSelectedItem.quantity} ${currentSelectedItem.unitType}).`
       );
       return;
     }
@@ -555,12 +581,14 @@ export default function WasteManagement({
         itemId: selectedItemId,
         itemType,
         wastedQty: qty,
+        wasteUnit,
+        stockDeductionQty: modalStockDeductionQty,
         reason: selectedReason,
         notes: wasteNotes,
         reportedBy: reportedByName,
         shopMode: appMode,
         unitCost: currentSelectedItem?.purchasePrice || 0,
-        unitType: currentSelectedItem?.unitType || "Qty",
+        unitType: wasteUnit || currentSelectedItem?.unitType || "Qty",
         productName: currentSelectedItem?.name || "Unnamed Item",
         category: currentSelectedItem?.category || "General",
         image: currentSelectedItem?.image || "",
@@ -574,6 +602,7 @@ export default function WasteManagement({
       setShowLogModal(false);
       setSelectedItemId("");
       setWastedQty("");
+      setWasteUnit("kg");
       setWasteNotes("");
       setSuccessToast(`Logged ₹${modalCalculatedLoss.toFixed(2)} wastage successfully!`);
       setTimeout(() => setSuccessToast(""), 4000);
@@ -1732,6 +1761,7 @@ export default function WasteManagement({
                     onClick={() => {
                       setSelectedItemSource("raw_materials");
                       setSelectedItemId("");
+                      setWasteUnit("kg");
                     }}
                     style={{
                       ...styles.sourceToggleBtn,
@@ -1748,6 +1778,7 @@ export default function WasteManagement({
                     onClick={() => {
                       setSelectedItemSource("products");
                       setSelectedItemId("");
+                      setWasteUnit("kg");
                     }}
                     style={{
                       ...styles.sourceToggleBtn,
@@ -1768,7 +1799,18 @@ export default function WasteManagement({
                 </label>
                 <select
                   value={selectedItemId}
-                  onChange={(e) => setSelectedItemId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setSelectedItemId(nextId);
+                    const pool =
+                      selectedItemSource === "raw_materials"
+                        ? terminalRawMaterials
+                        : terminalProducts;
+                    const picked = pool.find((it) => it.id === nextId);
+                    if (picked?.unitType) {
+                      setWasteUnit(normalizeWasteUnit(picked.unitType));
+                    }
+                  }}
                   style={styles.formInput}
                   required
                 >
@@ -1810,21 +1852,36 @@ export default function WasteManagement({
                 </div>
               )}
 
-              {/* Wasted Quantity Input */}
-              <div style={styles.formGroup}>
-                <label style={styles.formLabel}>
-                  Quantity Wasted ({currentSelectedItem?.unitType || "Units"}) *
-                </label>
-                <input
-                  type="number"
-                  step="any"
-                  min="0.01"
-                  value={wastedQty}
-                  onChange={(e) => setWastedQty(e.target.value)}
-                  placeholder={`e.g. 2.5 ${currentSelectedItem?.unitType || "units"}`}
-                  style={styles.formInput}
-                  required
-                />
+              {/* Wasted Quantity & Unit Input */}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 160px", gap: "10px" }}>
+                <div style={styles.formGroup}>
+                  <label style={styles.formLabel}>Quantity Wasted *</label>
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    value={wastedQty}
+                    onChange={(e) => setWastedQty(e.target.value)}
+                    placeholder={`e.g. 2.5`}
+                    style={styles.formInput}
+                    required
+                  />
+                </div>
+                <div style={styles.formGroup}>
+                  <label style={styles.formLabel}>Unit *</label>
+                  <select
+                    value={wasteUnit}
+                    onChange={(e) => setWasteUnit(e.target.value)}
+                    style={styles.formInput}
+                    required
+                  >
+                    {wasteUnitOptions.map((u) => (
+                      <option key={u.value} value={u.value}>
+                        {u.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               {/* Reason Selector */}
@@ -1850,12 +1907,14 @@ export default function WasteManagement({
                   <div style={styles.lossCalcRow}>
                     <span>Wasted Quantity:</span>
                     <strong>
-                      {wastedQty} {currentSelectedItem?.unitType}
+                      {wastedQty} {wasteUnit}
                     </strong>
                   </div>
                   <div style={styles.lossCalcRow}>
-                    <span>Cost per Unit:</span>
-                    <strong>₹{currentSelectedItem?.purchasePrice}</strong>
+                    <span>Cost per Stock Unit:</span>
+                    <strong>
+                      ₹{currentSelectedItem?.purchasePrice} / {currentSelectedItem?.unitType}
+                    </strong>
                   </div>
                   <div style={styles.lossDivider} />
                   <div style={{ ...styles.lossCalcRow, fontSize: "16px", color: "#b91c1c" }}>
@@ -1863,7 +1922,7 @@ export default function WasteManagement({
                     <strong>₹{modalCalculatedLoss.toFixed(2)}</strong>
                   </div>
                   <div style={styles.lossNote}>
-                    💡 Inventory stock will be atomically reduced by {wastedQty}{" "}
+                    💡 Inventory stock will be atomically reduced by {modalStockDeductionQty}{" "}
                     {currentSelectedItem?.unitType}.
                   </div>
                 </div>

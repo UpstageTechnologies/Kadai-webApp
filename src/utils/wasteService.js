@@ -24,6 +24,39 @@ export const WASTE_REASONS = [
   { id: "other", label: "Other Operational Loss", category: "General", icon: "📝" },
 ];
 
+export const WASTE_QUANTITY_UNITS = [
+  { value: "kg", label: "kg (Kilogram)" },
+  { value: "gram", label: "gram (g)" },
+  { value: "liter", label: "liter (L)" },
+  { value: "ml", label: "ml (Milliliter)" },
+  { value: "packets", label: "packets" },
+  { value: "boxes", label: "boxes" },
+];
+
+export function normalizeWasteUnit(unit) {
+  const u = String(unit || "").toLowerCase().trim();
+  if (["kg", "kgs", "kilogram", "kilograms"].includes(u)) return "kg";
+  if (["g", "gm", "gms", "gram", "grams"].includes(u)) return "gram";
+  if (["l", "ltr", "ltrs", "liter", "liters", "litre", "litres"].includes(u)) return "liter";
+  if (["ml", "milliliter", "milliliters", "millilitre", "millilitres"].includes(u)) return "ml";
+  if (["pkt", "pkts", "packet", "packets", "pack", "packs"].includes(u)) return "packets";
+  if (["box", "boxes"].includes(u)) return "boxes";
+  return String(unit || "").trim() || "kg";
+}
+
+export function convertWasteQtyToStockUnit(qty, wasteUnit, stockUnit) {
+  const num = Number(qty);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  const from = normalizeWasteUnit(wasteUnit);
+  const to = normalizeWasteUnit(stockUnit);
+  let converted = num;
+  if (from === "gram" && to === "kg") converted = num / 1000;
+  else if (from === "kg" && to === "gram") converted = num * 1000;
+  else if (from === "ml" && to === "liter") converted = num / 1000;
+  else if (from === "liter" && to === "ml") converted = num * 1000;
+  return Math.round(converted * 10000) / 10000;
+}
+
 /**
  * Validates waste logging inputs.
  */
@@ -179,6 +212,8 @@ export async function logWasteRecord({
   itemId,
   itemType = "shop_product", // "shop_product" | "restaurant_raw_material" | "restaurant_food_item"
   wastedQty,
+  wasteUnit = null,
+  stockDeductionQty = null,
   reason = "Expired / Past Shelf Life",
   notes = "",
   reportedBy = "Store Owner",
@@ -216,20 +251,26 @@ export async function logWasteRecord({
     let currentStock = 0;
     let cost;
     let resolvedName = productName || "Unnamed Item";
-    let resolvedUnit = unitType || "Qty";
+    let stockUnit = unitType || "Qty";
+    let resolvedUnit = wasteUnit || unitType || "Qty";
     let resolvedCat = category || "General";
     let resolvedImg = image || "";
     let resolvedTerminalId = terminalId || null;
     let resolvedTerminalName = terminalName || null;
     let resolvedTerminalCode = terminalCode || null;
     let resolvedFloorId = floorId || null;
+    let deductQty = stockDeductionQty !== null && stockDeductionQty !== undefined ? Number(stockDeductionQty) : qty;
 
     if (itemSnap.exists()) {
       const itemData = itemSnap.data();
       currentStock = Number(itemData.quantity ?? itemData.stockQuantity ?? 0);
       cost = Number(itemData.purchasePrice ?? itemData.costPerUnit ?? unitCost ?? 0);
       resolvedName = itemData.itemName || itemData.name || resolvedName;
-      resolvedUnit = itemData.unitType || itemData.unit || resolvedUnit;
+      stockUnit = itemData.unitType || itemData.unit || stockUnit;
+      resolvedUnit = wasteUnit || stockUnit;
+      if (stockDeductionQty === null || stockDeductionQty === undefined) {
+        deductQty = wasteUnit ? convertWasteQtyToStockUnit(qty, wasteUnit, stockUnit) : qty;
+      }
       resolvedCat = itemData.category || resolvedCat;
       resolvedImg = itemData.image || itemData.imageUrl || resolvedImg;
       resolvedTerminalId = itemData.terminalId || resolvedTerminalId;
@@ -237,13 +278,13 @@ export async function logWasteRecord({
       resolvedTerminalCode = itemData.terminalCode || resolvedTerminalCode;
       resolvedFloorId = itemData.floorId || resolvedFloorId;
 
-      if (qty > currentStock) {
+      if (deductQty > currentStock) {
         throw new Error(
-          `Wasted quantity (${qty}) exceeds available stock (${currentStock}) for "${resolvedName}".`
+          `Wasted quantity (${qty} ${resolvedUnit}) exceeds available stock (${currentStock} ${stockUnit}) for "${resolvedName}".`
         );
       }
 
-      const remainingStock = Math.max(0, currentStock - qty);
+      const remainingStock = Math.max(0, Math.round((currentStock - deductQty) * 10000) / 10000);
 
       // Atomically reduce stock
       if (itemType === "restaurant_raw_material") {
@@ -260,9 +301,12 @@ export async function logWasteRecord({
     } else {
       // If doc not found (e.g. prepared dish tracked without separate doc), use passed cost
       cost = Number(unitCost) >= 0 ? Number(unitCost) : 0;
+      if (stockDeductionQty === null || stockDeductionQty === undefined) {
+        deductQty = wasteUnit ? convertWasteQtyToStockUnit(qty, wasteUnit, stockUnit) : qty;
+      }
     }
 
-    const totalLoss = calculateWasteLoss(cost, qty);
+    const totalLoss = calculateWasteLoss(cost, deductQty);
     const isExpired = reason.toLowerCase().includes("expired");
 
     const wasteRecord = {
@@ -274,12 +318,14 @@ export async function logWasteRecord({
       itemType,
       category: resolvedCat,
       unitType: resolvedUnit,
+      stockUnitType: stockUnit,
       purchasePrice: cost,
       unitCost: cost,
       wastedQuantity: qty,
+      stockDeductionQuantity: deductQty,
       expiredQuantity: qty,
       previousQuantity: currentStock,
-      remainingQuantity: Math.max(0, currentStock - qty),
+      remainingQuantity: Math.max(0, Math.round((currentStock - deductQty) * 10000) / 10000),
       totalLoss,
       reason: reason.trim(),
       notes: notes ? notes.trim() : "",
