@@ -92,7 +92,9 @@ export default function WasteManagement({
   const [reasonFilter, setReasonFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState("all");
   const [searchQuery, setSearchQuery] = useState("");
-  const [activeLedgerTab, setActiveLedgerTab] = useState("daily"); // "daily" | "sales" | "waste"
+  const [activeLedgerTab, setActiveLedgerTab] = useState("daily"); // "daily" | "sales" | "waste" | "top_items" | "daily_trend"
+  const [topItemsTimeFilter, setTopItemsTimeFilter] = useState("all");
+  const [dailyTrendTimeFilter, setDailyTrendTimeFilter] = useState("all");
 
   // Waste Modal States
   const [showLogModal, setShowLogModal] = useState(false);
@@ -395,6 +397,28 @@ export default function WasteManagement({
       searchQuery,
     });
   }, [modeFilteredSales, terminalWasteRecords, productCostMap, recipeCostMap, timeFilter, searchQuery]);
+
+  const topProfitStats = useMemo(() => {
+    return calculateProfitAndLossStats({
+      sales: modeFilteredSales,
+      wasteRecords: terminalWasteRecords,
+      productCostMap,
+      recipeCostMap,
+      timeFilter: topItemsTimeFilter,
+      searchQuery,
+    });
+  }, [modeFilteredSales, terminalWasteRecords, productCostMap, recipeCostMap, topItemsTimeFilter, searchQuery]);
+
+  const dailyTrendStats = useMemo(() => {
+    return calculateProfitAndLossStats({
+      sales: modeFilteredSales,
+      wasteRecords: terminalWasteRecords,
+      productCostMap,
+      recipeCostMap,
+      timeFilter: dailyTrendTimeFilter,
+      searchQuery,
+    });
+  }, [modeFilteredSales, terminalWasteRecords, productCostMap, recipeCostMap, dailyTrendTimeFilter, searchQuery]);
 
   // Filtered waste records
   const filteredRecords = useMemo(() => {
@@ -1129,70 +1153,6 @@ export default function WasteManagement({
 
       {/* VISUAL INSIGHTS CARDS */}
       <div style={styles.analyticsGrid}>
-        {/* Analytics 1 & 2: Profit & Loss Insights */}
-        {!isWasteView && (
-          <>
-            <div style={styles.analyticsCard}>
-              <div style={styles.cardHeader}>
-                <h3 style={styles.cardTitle}>🏆 Top 5 Most Profitable Items</h3>
-                <span style={styles.cardHint}>Highest gross profit generators</span>
-              </div>
-              <div style={styles.topItemsList}>
-                {pnlStats.topProfitItems.length === 0 ? (
-                  <div style={styles.emptyNotice}>No sales profit data for this period yet.</div>
-                ) : (
-                  pnlStats.topProfitItems.map((item, idx) => (
-                    <div key={idx} style={styles.topItemRow}>
-                      <div style={{ ...styles.rankBadge, backgroundColor: "#10b981" }}>#{idx + 1}</div>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={styles.topItemName}>{item.name}</div>
-                        <div style={styles.topItemSub}>
-                          Sold: {item.qtySold} • Revenue: ₹{formatINR(item.revenue)} • Margin: {item.marginPct}%
-                        </div>
-                      </div>
-                      <div style={styles.topItemProfit}>+₹{formatINR(item.grossProfit)}</div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-
-            <div style={styles.analyticsCard}>
-              <div style={styles.cardHeader}>
-                <h3 style={styles.cardTitle}>⚖️ Daily Net Profit vs. Waste</h3>
-                <span style={styles.cardHint}>Latest active days at a glance</span>
-              </div>
-              <div style={styles.topItemsList}>
-                {pnlStats.dailyTrend.length === 0 ? (
-                  <div style={styles.emptyNotice}>No daily profit or waste activity yet.</div>
-                ) : (
-                  pnlStats.dailyTrend.slice(0, 5).map((day) => (
-                    <div key={day.dateKey} style={styles.topItemRow}>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={styles.topItemName}>{day.dateLabel}</div>
-                        <div style={styles.topItemSub}>
-                          Sales: ₹{formatINR(day.revenue)} • Gross: ₹{formatINR(day.grossProfit)} • Waste:{" "}
-                          <span style={{ color: "#ef4444", fontWeight: "600" }}>
-                            -₹{formatINR(day.wasteLoss)}
-                          </span>
-                        </div>
-                      </div>
-                      <div
-                        style={{
-                          ...styles.topItemProfit,
-                          color: day.netProfit >= 0 ? "#059669" : "#ef4444",
-                        }}
-                      >
-                        {day.netProfit >= 0 ? "+" : "-"}₹{formatINR(Math.abs(day.netProfit))}
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            </div>
-          </>
-        )}
-
         {/* Analytics 3 & 4: Waste Insights */}
         {!isProfitLossView && (
           <>
@@ -1357,6 +1317,26 @@ export default function WasteManagement({
                 }}
               >
                 ⚖️ Daily P&amp;L Summary ({pnlStats.dailyTrend.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveLedgerTab("top_items")}
+                style={{
+                  ...styles.ledgerTabBtn,
+                  ...(effectiveLedgerTab === "top_items" ? styles.ledgerTabBtnActive : {}),
+                }}
+              >
+                🏆 Top 5 Most Profitable Items
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveLedgerTab("daily_trend")}
+                style={{
+                  ...styles.ledgerTabBtn,
+                  ...(effectiveLedgerTab === "daily_trend" ? styles.ledgerTabBtnActive : {}),
+                }}
+              >
+                📉 Daily Net Profit vs. Waste
               </button>
               <button
                 type="button"
@@ -2335,6 +2315,41 @@ const styles = {
   },
   cardHeader: {
     marginBottom: "16px",
+    display: "flex",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    gap: "10px",
+    flexWrap: "wrap",
+  },
+  cardHeaderActions: {
+    display: "flex",
+    gap: "6px",
+    flexWrap: "wrap",
+  },
+  miniTimeChip: {
+    padding: "4px 10px",
+    borderRadius: "999px",
+    border: "1px solid #cbd5e1",
+    fontSize: "11px",
+    fontWeight: "700",
+    cursor: "pointer",
+    backgroundColor: "#ffffff",
+  },
+  insightTabs: {
+    display: "flex",
+    gap: "6px",
+    padding: "4px",
+    backgroundColor: "#f1f5f9",
+    borderRadius: "10px",
+    flexWrap: "wrap",
+  },
+  insightTabBtn: {
+    border: "none",
+    padding: "8px 12px",
+    borderRadius: "8px",
+    fontSize: "12.5px",
+    fontWeight: "800",
+    cursor: "pointer",
   },
   cardTitle: {
     margin: 0,

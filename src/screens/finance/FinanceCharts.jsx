@@ -309,3 +309,117 @@ export function PaymentDonutChart({ paymentMethodTotals = {} }) {
     </div>
   );
 }
+
+export function LineTrendChart({
+  data = [],
+  xKey = "date",
+  yKey = "revenue",
+  color = "#4f46e5",
+  height = 220,
+  emptyMessage = "No transaction data in selected period",
+  valueFormatter = (value) => formatINR(value),
+}) {
+  if (!Array.isArray(data) || data.length === 0) {
+    return (
+      <div
+        style={{
+          height,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          color: "#94a3b8",
+          fontSize: "13px",
+          backgroundColor: "#f8fafc",
+          borderRadius: "10px",
+          border: "1px dashed #e2e8f0",
+        }}
+      >
+        <span>{emptyMessage}</span>
+      </div>
+    );
+  }
+
+  const points = data.slice(-16);
+  const values = points.map((row) => Number(row[yKey] || 0));
+  const maxVal = Math.max(1, ...values.map((value) => Math.max(0, value)));
+  const minVal = Math.min(0, ...values);
+  const range = Math.max(1, maxVal - minVal);
+  const width = Math.max(480, points.length * 54);
+  const padL = 18;
+  const padR = 18;
+  const padT = 18;
+  const padB = 34;
+  const chartW = width - padL - padR;
+  const chartH = height - padT - padB;
+  const step = points.length > 1 ? chartW / (points.length - 1) : 0;
+
+  const coords = points.map((row, index) => {
+    const value = Number(row[yKey] || 0);
+    const x = padL + index * step;
+    const y = padT + chartH - ((value - minVal) / range) * chartH;
+    return { x, y, value, row };
+  });
+
+  const line = coords.map((point) => `${point.x},${point.y}`).join(" ");
+  const area = `${padL},${padT + chartH} ${line} ${padL + chartW},${padT + chartH}`;
+
+  return (
+    <div style={{ width: "100%", overflowX: "auto" }}>
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        style={{ width: "100%", minWidth: "360px", height: `${height}px`, display: "block" }}
+      >
+        <defs>
+          <linearGradient id={`finance-line-${yKey}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={color} stopOpacity="0.22" />
+            <stop offset="100%" stopColor={color} stopOpacity="0.01" />
+          </linearGradient>
+        </defs>
+
+        {[0, 0.25, 0.5, 0.75, 1].map((tick, index) => {
+          const y = padT + chartH * (1 - tick);
+          return (
+            <line
+              key={index}
+              x1={padL}
+              x2={width - padR}
+              y1={y}
+              y2={y}
+              stroke="#e2e8f0"
+              strokeDasharray={tick === 0 ? undefined : "3 3"}
+              strokeWidth="1"
+            />
+          );
+        })}
+
+        <polygon points={area} fill={`url(#finance-line-${yKey})`} />
+        <polyline
+          points={line}
+          fill="none"
+          stroke={color}
+          strokeWidth="3"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+
+        {coords.map((point, index) => (
+          <g key={index}>
+            <circle cx={point.x} cy={point.y} r="4" fill="#ffffff" stroke={color} strokeWidth="2.5" />
+            <text
+              x={point.x}
+              y={height - 10}
+              textAnchor="middle"
+              fontSize="10"
+              fontWeight="600"
+              fill="#64748b"
+            >
+              {String(point.row[xKey] || "").slice(-5)}
+            </text>
+            <title>{`${point.row[xKey]}: ${valueFormatter(point.value)}`}</title>
+          </g>
+        ))}
+      </svg>
+    </div>
+  );
+}

@@ -33,6 +33,7 @@ export default function OnlineOrders({
   shopProfile = {},
   isGlobalMode = false,
   isRestaurant = false,
+  initialMainView = "online",
   onViewBillDetails,
 }) {
   const uid = String(
@@ -42,7 +43,7 @@ export default function OnlineOrders({
     ""
   ).trim();
   // Main view switcher: "online" (Live Online Orders) vs "history" (Sales & Bill History)
-  const [mainView, setMainView] = useState("online");
+  const [mainView, setMainView] = useState(initialMainView || "online");
 
   // Tab filter: "All", "New", "Hold", "Completed", "Rejected"
   const [activeTab, setActiveTab] = useState("New");

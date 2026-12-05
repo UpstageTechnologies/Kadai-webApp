@@ -193,24 +193,7 @@ function SegmentedDonut({ segments = [], centerLabel, centerValue, centerColor =
             />
           );
         })}
-      <text
-        x={cx}
-        y={cy - 6}
-        textAnchor="middle"
-        fontSize="10"
-        fontWeight="600"
-        fill="#94a3b8"
-      >
-        {centerLabel}
-      </text>
-      <text
-        x={cx}
-        y={cy + 13}
-        textAnchor="middle"
-        fontSize="16"
-        fontWeight="800"
-        fill={centerColor}
-      >
+      <text x={cx} y={cy + 5} textAnchor="middle" fontSize="16" fontWeight="800" fill={centerColor}>
         {centerValue}
       </text>
     </svg>

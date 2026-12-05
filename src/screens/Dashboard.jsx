@@ -297,6 +297,8 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
 
   // View Bill Details Modal State (Receipt Popup)
   const [selectedOrderDetails, setSelectedOrderDetails] = useState(null);
+  const [ordersMainView, setOrdersMainView] = useState("online");
+  const [purchaseDefaultView, setPurchaseDefaultView] = useState("table");
 
   // Restaurant Table Orders & KOT States
   const [kitchenOrders, setKitchenOrders] = useState([]);
@@ -3726,7 +3728,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
           {!isPharmacist && (
             <button
               type="button"
-              onClick={() => setActiveTab("purchases")}
+              onClick={() => { setPurchaseDefaultView("table"); setActiveTab("purchases"); }}
               style={{
                 ...styles.navTabBtn,
                 ...(activeTab === "purchases" ? styles.navTabBtnActive : {})
@@ -4453,8 +4455,8 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
             onOpenPnl={() => setShowConsolidatedPnlModal(true)}
             onSelectTimeframe={setStatsTimeframe}
             dashboardMetrics={dashboardMetrics}
-            onOpenSales={() => setActiveTab("sales")}
-            onOpenPurchases={() => setActiveTab("purchases")}
+            onOpenSales={() => { setOrdersMainView("history"); setActiveTab("orders"); }}
+            onOpenPurchases={() => { setPurchaseDefaultView("table"); setActiveTab("purchases"); }}
             onOpenProfitLoss={() => setActiveTab("profit_loss")}
             onOpenWaste={() => setActiveTab("waste")}
             onOpenFinance={() => navigate("/finance")}
@@ -5391,6 +5393,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
         {/* PURCHASE REPORTS TAB (SHOP STOCKS & RESTAURANT GROCERIES) */}
         {activeTab === "purchases" && (
           <PurchaseReport
+            key={`purchases-${purchaseDefaultView}`}
             userProfile={userProfile}
             isRestaurant={isRestaurant}
             isGlobalMode={isGlobalMode}
@@ -5402,6 +5405,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
             terminalsList={terminalsList}
             primaryTerminalId={primaryTerminalObj?.id || null}
             onSelectTerminal={handleSelectActiveTerminal}
+            initialViewMode={purchaseDefaultView}
             onBack={() => setActiveTab("sales")}
           />
         )}
@@ -5868,6 +5872,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
         {/* TAB 4: ONLINE ORDERS & DELIVERY (Real-time synced with Mobile App) */}
         {activeTab === "orders" && (
           <OnlineOrders
+            key={`orders-${ordersMainView}`}
             db={db}
             uid={auth.currentUser?.uid || localStorage.getItem("uid") || ""}
             onlineOrders={onlineOrdersList}
@@ -5882,6 +5887,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
             }}
             isGlobalMode={isGlobalMode}
             isRestaurant={isRestaurant}
+            initialMainView={ordersMainView}
             onViewBillDetails={(bill) => {
               setSelectedOrderDetails(bill);
             }}

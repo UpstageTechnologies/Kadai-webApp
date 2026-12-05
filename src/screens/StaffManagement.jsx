@@ -155,7 +155,7 @@ export default function StaffManagement({ onBack }) {
   const [copiedText, setCopiedText] = useState(false);
 
   // Sub Tab: "accounts" vs "attendance"
-  const [activeSubTab, setActiveSubTab] = useState("accounts");
+  const [activeSubTab, setActiveSubTab] = useState("attendance");
 
   // Attendance states
   const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -717,46 +717,6 @@ export default function StaffManagement({ onBack }) {
 
       {activeSubTab === "accounts" && (
         <>
-          {/* Role Quick Cards Summary */}
-          <div style={styles.roleSummaryGrid}>
-        {activeRoles.map((r) => {
-          const count = staffList.filter((s) => s.role === r.id).length;
-          return (
-            <div key={r.id} style={{ ...styles.roleSummaryCard, borderColor: r.bgColor }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                <span style={{ fontSize: "24px" }}>{r.icon}</span>
-                <span style={{ ...styles.countBadge, backgroundColor: r.bgColor, color: r.color }}>
-                  {count} Active
-                </span>
-              </div>
-              <div style={{ fontWeight: "800", fontSize: "14px", color: "#0f172a", marginTop: "8px" }}>
-                {r.label}
-              </div>
-              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px", lineHeight: "1.3" }}>
-                {r.desc}
-              </div>
-              {r.portalPath && (
-                <a
-                  href={r.portalPath}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{
-                    fontSize: "11px",
-                    fontWeight: "700",
-                    color: r.color,
-                    marginTop: "8px",
-                    display: "inline-block",
-                    textDecoration: "none",
-                  }}
-                >
-                  Open {r.badge} View ↗
-                </a>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
       {/* Staff List Table */}
       <div style={styles.tableCard}>
         <div style={styles.tableCardHeader}>

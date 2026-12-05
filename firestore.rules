@@ -424,6 +424,10 @@ service cloud.firestore {
           (
             isShopOwnerOrMaster(userId) ||
             (
+              isApprovedFinanceStaff(userId, request.resource.data.requestedById) &&
+              request.resource.data.status in ["pending_approval", "approved"]
+            ) ||
+            (
               isActiveShopStaff(userId, request.resource.data.requestedById) &&
               request.resource.data.status == "pending_approval"
             )
@@ -432,6 +436,7 @@ service cloud.firestore {
           request.resource.data.shopId == userId &&
           (
             isShopOwnerOrMaster(userId) ||
+            isApprovedFinanceStaff(userId, request.resource.data.get("updatedById", "")) ||
             (
               resource.data.status == "pending_approval" &&
               request.resource.data.status in ["approved", "rejected"] &&
@@ -443,6 +448,24 @@ service cloud.firestore {
               request.resource.data.status == "paid" &&
               isApprovedFinanceStaff(userId, request.resource.data.paidById)
             )
+          );
+        allow delete: if false;
+      }
+
+      match /finance_staff_salaries/{salaryId} {
+        allow read: if notOtherShopOwner(userId);
+        allow create: if notOtherShopOwner(userId) &&
+          request.resource.data.shopId == userId &&
+          request.resource.data.monthlySalary > 0 &&
+          (
+            isShopOwnerOrMaster(userId) ||
+            isApprovedFinanceStaff(userId, request.resource.data.get("createdById", ""))
+          );
+        allow update: if notOtherShopOwner(userId) &&
+          request.resource.data.shopId == userId &&
+          (
+            isShopOwnerOrMaster(userId) ||
+            isApprovedFinanceStaff(userId, request.resource.data.get("updatedById", ""))
           );
         allow delete: if false;
       }

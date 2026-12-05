@@ -102,18 +102,22 @@ export default function PurchaseReport({
   terminalsList = [],
   primaryTerminalId = null,
   onSelectTerminal,
+  initialViewMode = "table",
   onBack
 }) {
+  const safeTerminals = Array.isArray(terminalsList) ? terminalsList : [];
+  const safeBranches = Array.isArray(propBranchesList) ? propBranchesList : [];
   // Unified single Shop Inventory mode ("restaurent groceries & food incredients intha option vendam ella stockkum shopinventorylaye add aagattum")
   const [reportMode, setReportMode] = useState("shop");
   
   // View mode: "cards" (Card Grid View like Menu items) vs "table" (Invoices log)
-  const [viewMode, setViewMode] = useState("cards");
+  const [viewMode, setViewMode] = useState(initialViewMode === "cards" ? "cards" : "table");
 
   // Multi-Branch Management State
   const [internalBranchId, setInternalBranchId] = useState(() => propActiveBranchId || localStorage.getItem("active_branch_id") || "main_branch");
   const [internalBranchName, setInternalBranchName] = useState(() => propActiveBranchName || localStorage.getItem("active_branch_name") || "Main Branch");
-  const [branches, setBranches] = useState(propBranchesList || []);
+  const [branches, setBranches] = useState(Array.isArray(safeBranches) ? safeBranches : []);
+  const safeBranchesArr = Array.isArray(branches) ? branches : [];
 
   const currentUid = auth.currentUser?.uid || localStorage.getItem("uid") || "";
   const storeName = userProfile.storeName || "Upstage Kadai";
@@ -121,10 +125,10 @@ export default function PurchaseReport({
   const resolvedPrimaryTerminalId = useMemo(
     () =>
       primaryTerminalId ||
-      terminalsList.find((t) => t.isPrimary === true || t.id === "terminal_1")?.id ||
-      terminalsList[0]?.id ||
+      safeTerminals.find((t) => t.isPrimary === true || t.id === "terminal_1")?.id ||
+      safeTerminals[0]?.id ||
       null,
-    [primaryTerminalId, terminalsList]
+    [primaryTerminalId, safeTerminals]
   );
 
   // Terminal Isolation State (Derived from active POS Terminal with instant reset on terminal switch)
@@ -143,8 +147,8 @@ export default function PurchaseReport({
 
   const resolvedActiveTerminal = useMemo(() => {
     if (!internalTerminalId || internalTerminalId === "all") return null;
-    return terminalsList.find((t) => t.id === internalTerminalId) || (activeTerminal?.id === internalTerminalId ? activeTerminal : null);
-  }, [internalTerminalId, terminalsList, activeTerminal]);
+    return safeTerminals.find((t) => t.id === internalTerminalId) || (activeTerminal?.id === internalTerminalId ? activeTerminal : null);
+  }, [internalTerminalId, safeTerminals, activeTerminal]);
 
   // Synchronize branch from Dashboard prop or localStorage
   useEffect(() => {
@@ -162,7 +166,7 @@ export default function PurchaseReport({
   // Listen to branches in Firestore if not passed
   useEffect(() => {
     if (propBranchesList && propBranchesList.length > 0) {
-      setBranches(propBranchesList);
+      setBranches(Array.isArray(propBranchesList)?propBranchesList:[]);
     } else if (currentUid) {
       const unsub = onSnapshot(collection(db, "users", currentUid, "branches"), (snap) => {
         let list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -175,7 +179,7 @@ export default function PurchaseReport({
 
   const isPrimaryBranchId = (bId) => {
     if (!bId || bId === "main_branch" || bId === "main_default" || bId === "BR-01") return true;
-    const b = branches.find((item) => item.id === bId);
+    const b = safeBranchesArr.find((item) => item.id === bId);
     return b?.isPrimary === true;
   };
 
@@ -197,7 +201,7 @@ export default function PurchaseReport({
     }
 
     if (item.branchName) {
-      const targetBranch = branches.find((b) => b.id === bId);
+      const targetBranch = safeBranchesArr.find((b) => b.id === bId);
       if (targetBranch && item.branchName === targetBranch.name) return true;
     }
 
@@ -207,7 +211,7 @@ export default function PurchaseReport({
   // Strict combined Branch + Terminal isolation matcher
   const itemMatchesScope = (item, targetBranchId = internalBranchId, targetTermId = internalTerminalId) => {
     if (!itemMatchesBranch(item, targetBranchId)) return false;
-    if (terminalsList.length === 0) return true;
+    if (safeTerminals.length === 0) return true;
     return itemMatchesTerminal(item, {
       terminalId: targetTermId,
       primaryTerminalId: resolvedPrimaryTerminalId,
@@ -219,7 +223,7 @@ export default function PurchaseReport({
   const [rawMaterialsList, setRawMaterialsList] = useState([]);
   const [shopProductsList, setShopProductsList] = useState([]);
   const [customCategories, setCustomCategories] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => Boolean(auth.currentUser?.uid || localStorage.getItem("uid")));
 
   // Filter states
   const [searchQuery, setSearchQuery] = useState("");
@@ -606,7 +610,7 @@ export default function PurchaseReport({
         if (it.category) set.add(it.category);
       });
     return Array.from(set);
-  }, [customCategories, shopProductsList, rawMaterialsList, internalBranchId, internalTerminalId, branches, terminalsList, resolvedPrimaryTerminalId]);
+  }, [customCategories, shopProductsList, rawMaterialsList, internalBranchId, internalTerminalId, safeBranchesArr, safeTerminals, resolvedPrimaryTerminalId]);
 
   // Handle adding a brand new category from modal dropdown
   const handleAddNewCategory = async () => {
@@ -817,14 +821,14 @@ export default function PurchaseReport({
 
     try {
       // Resolve active branch & terminal for this purchase
-      const activeB = branches.find((b) => b.id === internalBranchId) || branches.find((b) => b.isPrimary || b.id === "main_branch") || { id: "main_branch", name: "Main Branch" };
+      const activeB = safeBranchesArr.find((b) => b.id === internalBranchId) || safeBranchesArr.find((b) => b.isPrimary || b.id === "main_branch") || { id: "main_branch", name: "Main Branch" };
       const branchIdToSave = internalBranchId && internalBranchId !== "all" ? internalBranchId : activeB.id;
       const branchNameToSave = activeB.name || internalBranchName || "Main Branch";
 
       const targetTermObj =
         resolvedActiveTerminal ||
-        terminalsList.find((t) => t.id === resolvedPrimaryTerminalId) ||
-        terminalsList[0] ||
+        safeTerminals.find((t) => t.id === resolvedPrimaryTerminalId) ||
+        safeTerminals[0] ||
         null;
       const terminalIdToSave = targetTermObj?.id || null;
       const terminalNameToSave = targetTermObj?.name || null;
@@ -1098,14 +1102,14 @@ export default function PurchaseReport({
       const packCapNum = editPackCapacity ? parseFloat(editPackCapacity) : null;
       const resolvedImg = editImage.trim() || getGroceryImage(name, editCategory);
       
-      const activeB = branches.find((b) => b.id === internalBranchId) || branches.find((b) => b.isPrimary || b.id === "main_branch") || { id: "main_branch", name: "Main Branch" };
+      const activeB = safeBranchesArr.find((b) => b.id === internalBranchId) || safeBranchesArr.find((b) => b.isPrimary || b.id === "main_branch") || { id: "main_branch", name: "Main Branch" };
       const branchIdToSave = editingItem.branchId || (internalBranchId !== "all" ? internalBranchId : activeB.id);
-      const branchNameToSave = editingItem.branchName || branches.find((b) => b.id === branchIdToSave)?.name || internalBranchName || "Main Branch";
+      const branchNameToSave = editingItem.branchName || safeBranchesArr.find((b) => b.id === branchIdToSave)?.name || internalBranchName || "Main Branch";
 
       const targetTermObj =
-        terminalsList.find((t) => t.id === (editTerminalId || editingItem.terminalId)) ||
+        safeTerminals.find((t) => t.id === (editTerminalId || editingItem.terminalId)) ||
         resolvedActiveTerminal ||
-        terminalsList.find((t) => t.id === resolvedPrimaryTerminalId) ||
+        safeTerminals.find((t) => t.id === resolvedPrimaryTerminalId) ||
         null;
       const terminalFields = targetTermObj
         ? {
@@ -1241,248 +1245,266 @@ export default function PurchaseReport({
 
   // Combine actual purchase records + stock valuation items for Table View (Branch + Terminal Filtered)
   const combinedRecords = useMemo(() => {
-    const branchPurchases = purchasesList.filter((p) => itemMatchesScope(p));
-    const branchShopProducts = shopProductsList.filter((p) => itemMatchesScope(p));
+    try {
+      const safePurchases = Array.isArray(purchasesList) ? purchasesList : [];
+      const safeProducts = Array.isArray(shopProductsList) ? shopProductsList : [];
+      const branchPurchases = safePurchases.filter((p) => itemMatchesScope(p));
+      const branchShopProducts = safeProducts.filter((p) => itemMatchesScope(p));
 
-    if (branchPurchases.length === 0) {
-      return branchShopProducts.map((it) => {
-        const itemDate = parseSafeDate(it.updatedAt || it.createdAt);
-        const itemDateStr = formatSafeIsoDate(itemDate);
-        return {
-          id: `stock-${it.id}`,
-          billNo: "INITIAL-STOCK",
-          itemName: it.name || it.itemName || "Stock Item",
-          category: it.category || "Stock",
-          type: "shop",
-          qty: Number(it.quantity != null ? it.quantity : (it.stockQuantity || 0)),
-          unit: it.unitType || it.unit || "unit",
-          rate: Number(it.purchasePrice != null ? it.purchasePrice : (it.costPerUnit || 0)),
-          totalAmount: Number(((Number(it.quantity ?? it.stockQuantity ?? 0)) * (Number(it.purchasePrice ?? it.costPerUnit ?? 0))).toFixed(2)),
-          supplierName: it.supplierName || "Local Market",
-          paymentMode: "Stock On Hand",
-          purchaseDate: itemDateStr,
-          parsedDate: itemDate,
-          isStockOnHand: true,
-          image: it.image,
-          branchId: it.branchId,
-          branchName: it.branchName,
-          terminalId: it.terminalId || null,
-          terminalName: it.terminalName || null,
-        };
-      });
+      if (branchPurchases.length === 0) {
+        return branchShopProducts.map((it) => {
+          const itemDate = parseSafeDate(it.updatedAt || it.createdAt);
+          const itemDateStr = formatSafeIsoDate(itemDate);
+          return {
+            id: `stock-${it.id}`,
+            billNo: "INITIAL-STOCK",
+            itemName: it.name || it.itemName || "Stock Item",
+            category: it.category || "Stock",
+            type: "shop",
+            qty: Number(it.quantity != null ? it.quantity : (it.stockQuantity || 0)),
+            unit: it.unitType || it.unit || "unit",
+            rate: Number(it.purchasePrice != null ? it.purchasePrice : (it.costPerUnit || 0)),
+            totalAmount: Number(((Number(it.quantity ?? it.stockQuantity ?? 0)) * (Number(it.purchasePrice ?? it.costPerUnit ?? 0))).toFixed(2)),
+            supplierName: it.supplierName || "Local Market",
+            paymentMode: "Stock On Hand",
+            purchaseDate: itemDateStr,
+            parsedDate: itemDate,
+            isStockOnHand: true,
+            image: it.image,
+            branchId: it.branchId,
+            branchName: it.branchName,
+            terminalId: it.terminalId || null,
+            terminalName: it.terminalName || null,
+          };
+        });
+      }
+
+      return branchPurchases;
+    } catch (e) {
+      console.error("combinedRecords error", e);
+      return [];
     }
-
-    return branchPurchases;
-  }, [purchasesList, shopProductsList, internalBranchId, internalTerminalId, branches, terminalsList, resolvedPrimaryTerminalId]);
+  }, [purchasesList, shopProductsList, internalBranchId, internalTerminalId, safeBranchesArr, safeTerminals, resolvedPrimaryTerminalId]);
 
   // Filtered Invoices/Records based on search, date range, and payment mode
   const filteredRecords = useMemo(() => {
-    const now = new Date();
-    const todayStr = formatSafeIsoDate(now);
+    try {
+      const now = new Date();
+      const todayStr = formatSafeIsoDate(now);
+      const src = Array.isArray(combinedRecords) ? combinedRecords : [];
 
-    return combinedRecords.filter((rec) => {
-      if (searchQuery.trim()) {
-        const q = searchQuery.toLowerCase().trim();
-        const matchName = (rec.itemName || "").toLowerCase().includes(q);
-        const matchSupplier = (rec.supplierName || "").toLowerCase().includes(q);
-        const matchBill = (rec.billNo || "").toLowerCase().includes(q);
-        const matchCat = (rec.category || "").toLowerCase().includes(q);
-        const matchBranch = (rec.branchName || "").toLowerCase().includes(q);
-        if (!matchName && !matchSupplier && !matchBill && !matchCat && !matchBranch) return false;
-      }
+      return src.filter((rec) => {
+        if (searchQuery.trim()) {
+          const q = searchQuery.toLowerCase().trim();
+          const matchName = (rec.itemName || "").toLowerCase().includes(q);
+          const matchSupplier = (rec.supplierName || "").toLowerCase().includes(q);
+          const matchBill = (rec.billNo || "").toLowerCase().includes(q);
+          const matchCat = (rec.category || "").toLowerCase().includes(q);
+          const matchBranch = (rec.branchName || "").toLowerCase().includes(q);
+          if (!matchName && !matchSupplier && !matchBill && !matchCat && !matchBranch) return false;
+        }
 
-      if (paymentFilter !== "all" && rec.paymentMode !== paymentFilter) {
-        return false;
-      }
+        if (paymentFilter !== "all" && rec.paymentMode !== paymentFilter) {
+          return false;
+        }
 
-      const recDate = parseSafeDate(rec.parsedDate || rec.purchaseDate || rec.date || rec.createdAt);
-      const recDateStr = formatSafeIsoDate(recDate);
+        const recDate = parseSafeDate(rec.parsedDate || rec.purchaseDate || rec.date || rec.createdAt);
+        const recDateStr = formatSafeIsoDate(recDate);
 
-      if (dateFilter === "today") {
-        return recDateStr === todayStr;
-      } else if (dateFilter === "week") {
-        const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
-        return recDate >= weekAgo;
-      } else if (dateFilter === "month") {
-        const monthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
-        return recDate >= monthAgo;
-      } else if (dateFilter === "custom") {
-        if (customStartDate && recDateStr < customStartDate) return false;
-        if (customEndDate && recDateStr > customEndDate) return false;
-      }
+        if (dateFilter === "today") {
+          return recDateStr === todayStr;
+        } else if (dateFilter === "week") {
+          const weekAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+          return recDate >= weekAgo;
+        } else if (dateFilter === "month") {
+          const monthAgo = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+          return recDate >= monthAgo;
+        } else if (dateFilter === "custom") {
+          if (customStartDate && recDateStr < customStartDate) return false;
+          if (customEndDate && recDateStr > customEndDate) return false;
+        }
 
-      return true;
-    }).sort((a, b) => (b.parsedDate || 0) - (a.parsedDate || 0));
+        return true;
+      }).sort((a, b) => parseSafeDate(b.parsedDate || b.purchaseDate || b.createdAt) - parseSafeDate(a.parsedDate || a.purchaseDate || a.createdAt));
+    } catch (e) {
+      console.error("filteredRecords error", e);
+      return [];
+    }
   }, [combinedRecords, searchQuery, dateFilter, customStartDate, customEndDate, paymentFilter]);
 
   // Aggregated Product/Stock Cards for the Card Grid View
   // IMPORTANT: Single unified Shop Inventory (Branch & Terminal Isolated + Zero dummy items!)
   const aggregatedCards = useMemo(() => {
-    const branchShopProducts = shopProductsList.filter((p) => itemMatchesScope(p));
-    const branchRawMaterials = rawMaterialsList.filter((r) => itemMatchesScope(r));
-    const baseItems = [...branchShopProducts, ...branchRawMaterials];
-    const branchPurchases = purchasesList.filter((p) => itemMatchesScope(p));
-    const scopedRecipes = terminalsList.length > 0
-      ? userRecipes.filter((r) => itemMatchesTerminal(r, { terminalId: internalTerminalId, primaryTerminalId: resolvedPrimaryTerminalId }))
-      : userRecipes;
-    const cardsMap = new Map();
+    try {
+      const safeProducts = Array.isArray(shopProductsList) ? shopProductsList : [];
+      const safeRaw = Array.isArray(rawMaterialsList) ? rawMaterialsList : [];
+      const safePurchases = Array.isArray(purchasesList) ? purchasesList : [];
+      const safeRecipes = Array.isArray(userRecipes) ? userRecipes : [];
+      const branchShopProducts = safeProducts.filter((p) => itemMatchesScope(p));
+      const branchRawMaterials = safeRaw.filter((r) => itemMatchesScope(r));
+      const baseItems = [...branchShopProducts, ...branchRawMaterials];
+      const branchPurchases = safePurchases.filter((p) => itemMatchesScope(p));
+      const scopedRecipes = safeTerminals.length > 0
+        ? safeRecipes.filter((r) => itemMatchesTerminal(r, { terminalId: internalTerminalId, primaryTerminalId: resolvedPrimaryTerminalId }))
+        : safeRecipes;
+      const cardsMap = new Map();
 
-    baseItems.forEach((item) => {
-      const name = (item.name || item.itemName || "").trim();
-      if (!name) return;
-      if (DUMMY_STARTER_NAMES.has(name.toLowerCase())) return; // Filter out dummy starter items!
-      const termPrefix = internalTerminalId === "all" ? `${item.terminalId || resolvedPrimaryTerminalId || "term1"}_` : "";
-      const key = (internalBranchId === "all" ? `${item.branchId || "main"}_` : "") + termPrefix + name.toLowerCase();
+      baseItems.forEach((item) => {
+        const name = (item?.name || item?.itemName || "").trim();
+        if (!name) return;
+        if (DUMMY_STARTER_NAMES.has(name.toLowerCase())) return;
+        const termPrefix = internalTerminalId === "all" ? `${item.terminalId || resolvedPrimaryTerminalId || "term1"}_` : "";
+        const key = (internalBranchId === "all" ? `${item.branchId || "main"}_` : "") + termPrefix + name.toLowerCase();
+        if (!cardsMap.has(key)) {
+          cardsMap.set(key, {
+            id: item.id,
+            name,
+            category: item.category || "Stock",
+            stockQuantity: item.quantity != null ? Number(item.quantity || 0) : Number(item.stockQuantity || 0),
+            unit: item.unitType || item.unit || "pcs",
+            costPerUnit: item.purchasePrice != null ? Number(item.purchasePrice || 0) : Number(item.costPerUnit || 0),
+            image: item.image || item.imageUrl || "",
+            supplierName: item.supplierName || "",
+            minStockAlert: Number(item.minAlertQuantity || item.minStockAlert || 5),
+            packQuantity: item.packQuantity || null,
+            packUnit: item.packUnit || null,
+            branchId: item.branchId || internalBranchId,
+            branchName: item.branchName || (safeBranchesArr.find((b) => b.id === (item.branchId || internalBranchId))?.name) || internalBranchName,
+            terminalId: item.terminalId || (internalTerminalId !== "all" ? internalTerminalId : resolvedPrimaryTerminalId),
+            terminalName: item.terminalName || resolvedActiveTerminal?.name || "",
+            totalPurchasedQty: 0,
+            totalSpent: 0,
+            suppliers: new Set(item.supplierName ? [item.supplierName] : []),
+            history: []
+          });
+        }
+      });
 
-      if (!cardsMap.has(key)) {
-        cardsMap.set(key, {
-          id: item.id,
-          name: name,
-          category: item.category || "Stock",
-          stockQuantity: item.quantity != null ? Number(item.quantity || 0) : Number(item.stockQuantity || 0),
-          unit: item.unitType || item.unit || "pcs",
-          costPerUnit: item.purchasePrice != null ? Number(item.purchasePrice || 0) : Number(item.costPerUnit || 0),
-          image: item.image || item.imageUrl || "",
-          supplierName: item.supplierName || "",
-          minStockAlert: Number(item.minAlertQuantity || item.minStockAlert || 5),
-          packQuantity: item.packQuantity || null,
-          packUnit: item.packUnit || null,
-          branchId: item.branchId || internalBranchId,
-          branchName: item.branchName || branches.find(b => b.id === (item.branchId || internalBranchId))?.name || internalBranchName,
-          terminalId: item.terminalId || (internalTerminalId !== "all" ? internalTerminalId : resolvedPrimaryTerminalId),
-          terminalName: item.terminalName || resolvedActiveTerminal?.name || "",
-          totalPurchasedQty: 0,
-          totalSpent: 0,
-          suppliers: new Set(item.supplierName ? [item.supplierName] : []),
-          history: []
-        });
-      }
-    });
+      branchPurchases.forEach((p) => {
+        const pName = (p?.itemName || "").trim();
+        if (!pName) return;
+        if (DUMMY_STARTER_NAMES.has(pName.toLowerCase())) return;
+        const termPrefix = internalTerminalId === "all" ? `${p.terminalId || resolvedPrimaryTerminalId || "term1"}_` : "";
+        const key = (internalBranchId === "all" ? `${p.branchId || "main"}_` : "") + termPrefix + pName.toLowerCase();
+        let card = cardsMap.get(key);
+        if (!card) {
+          card = {
+            id: p.id,
+            name: pName,
+            category: p.category || "Stock",
+            stockQuantity: Number(p.qty || 0),
+            unit: p.unit || "pcs",
+            costPerUnit: Number(p.rate || 0),
+            image: p.image || "",
+            supplierName: p.supplierName || "",
+            minStockAlert: 5,
+            branchId: p.branchId || internalBranchId,
+            branchName: p.branchName || (safeBranchesArr.find((b) => b.id === (p.branchId || internalBranchId))?.name) || internalBranchName,
+            terminalId: p.terminalId || (internalTerminalId !== "all" ? internalTerminalId : resolvedPrimaryTerminalId),
+            terminalName: p.terminalName || resolvedActiveTerminal?.name || "",
+            totalPurchasedQty: 0,
+            totalSpent: 0,
+            suppliers: new Set(),
+            history: []
+          };
+          cardsMap.set(key, card);
+        }
+        card.totalPurchasedQty += Number(p.qty || 0);
+        card.totalSpent += Number(p.totalAmount || 0);
+        if (p.supplierName) card.suppliers.add(String(p.supplierName).trim());
+        card.history.push(p);
+      });
 
-    // Populate purchase history and total bought from branchPurchases
-    branchPurchases.forEach((p) => {
-      const pName = (p.itemName || "").trim();
-      if (!pName) return;
-      if (DUMMY_STARTER_NAMES.has(pName.toLowerCase())) return;
+      const list = Array.from(cardsMap.values()).map((c) => {
+        const totalPurchased = c.totalPurchasedQty > 0 ? c.totalPurchasedQty : c.stockQuantity;
+        const totalSpend = c.totalSpent > 0 ? c.totalSpent : Number((Number(c.stockQuantity || 0) * Number(c.costPerUnit || 0)).toFixed(2));
+        const suppliersArr = Array.from(c.suppliers).filter(Boolean);
 
-      const termPrefix = internalTerminalId === "all" ? `${p.terminalId || resolvedPrimaryTerminalId || "term1"}_` : "";
-      const key = (internalBranchId === "all" ? `${p.branchId || "main"}_` : "") + termPrefix + pName.toLowerCase();
-      let card = cardsMap.get(key);
-      if (!card) {
-        card = {
-          id: p.id,
-          name: pName,
-          category: p.category || "Stock",
-          stockQuantity: Number(p.qty || 0),
-          unit: p.unit || "pcs",
-          costPerUnit: Number(p.rate || 0),
-          image: p.image || "",
-          supplierName: p.supplierName || "",
-          minStockAlert: 5,
-          branchId: p.branchId || internalBranchId,
-          branchName: p.branchName || branches.find(b => b.id === (p.branchId || internalBranchId))?.name || internalBranchName,
-          terminalId: p.terminalId || (internalTerminalId !== "all" ? internalTerminalId : resolvedPrimaryTerminalId),
-          terminalName: p.terminalName || resolvedActiveTerminal?.name || "",
-          totalPurchasedQty: 0,
-          totalSpent: 0,
-          suppliers: new Set(),
-          history: []
+        const matchingRecipeIng = scopedRecipes
+          .flatMap((r) => (Array.isArray(r?.ingredients) ? r.ingredients : []).map((ing) => ({ ...ing, dishName: r.dishName || r.name || r.productName })))
+          .find((ing) => {
+            const iName = (ing?.name || "").toLowerCase().trim();
+            const cardName = (c.name || "").toLowerCase().trim();
+            return iName === cardName || (ing?.rawMaterialId && ing.rawMaterialId === c.id);
+          });
+
+        const packCapacity = c.packQuantity || matchingRecipeIng?.packQuantity || ((c.name || "").toLowerCase().includes("milk") ? 500 : (c.unit === "kg" || c.unit === "L") ? 1000 : 500);
+        const packSubUnit = c.packUnit || matchingRecipeIng?.packUnit || ((c.name || "").toLowerCase().includes("milk") ? "ml" : ["kg", "g"].includes(c.unit) ? "g" : ["l", "ml"].includes(c.unit) ? "ml" : "ml");
+        const stockFormatted = formatRawStockDisplay(c.stockQuantity, c.unit, packCapacity, packSubUnit);
+        const totalPurchasedFormatted = formatRawStockDisplay(totalPurchased, c.unit, packCapacity, packSubUnit);
+
+        return {
+          ...c,
+          packCapacity,
+          packSubUnit,
+          stockFormatted,
+          totalPurchasedFormatted,
+          recipeInfo: matchingRecipeIng || null,
+          totalPurchasedQty: Number(totalPurchased.toFixed(2)),
+          totalSpent: Math.round(totalSpend),
+          suppliersList: suppliersArr.length > 0 ? suppliersArr : [c.supplierName || "Walk-in Supplier"],
+          latestSupplier: suppliersArr[0] || c.supplierName || "Walk-in Supplier",
+          history: (Array.isArray(c.history) ? c.history : []).sort((a, b) => parseSafeDate(b.parsedDate || b.purchaseDate || b.createdAt) - parseSafeDate(a.parsedDate || a.purchaseDate || a.createdAt))
         };
-        cardsMap.set(key, card);
+      });
+
+      let result = list;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase().trim();
+        result = result.filter((c) =>
+          (c.name || "").toLowerCase().includes(q) ||
+          (c.category || "").toLowerCase().includes(q) ||
+          ((c.branchName || "").toLowerCase().includes(q)) ||
+          (Array.isArray(c.suppliersList) && c.suppliersList.some((s) => String(s).toLowerCase().includes(q)))
+        );
       }
-
-      card.totalPurchasedQty += Number(p.qty || 0);
-      card.totalSpent += Number(p.totalAmount || 0);
-      if (p.supplierName) card.suppliers.add(p.supplierName.trim());
-      card.history.push(p);
-    });
-
-    // Finalize card values
-    const list = Array.from(cardsMap.values()).map((c) => {
-      const totalPurchased = c.totalPurchasedQty > 0 ? c.totalPurchasedQty : c.stockQuantity;
-      const totalSpend = c.totalSpent > 0 ? c.totalSpent : Number((c.stockQuantity * c.costPerUnit).toFixed(2));
-      const suppliersArr = Array.from(c.suppliers).filter(Boolean);
-
-      // Find if this ingredient is used in any recipe in this terminal
-      const matchingRecipeIng = scopedRecipes
-        .flatMap((r) => (r.ingredients || []).map((ing) => ({ ...ing, dishName: r.dishName || r.name || r.productName })))
-        .find((ing) => {
-          const iName = (ing.name || "").toLowerCase().trim();
-          const cardName = c.name.toLowerCase().trim();
-          return iName === cardName || (ing.rawMaterialId && ing.rawMaterialId === c.id);
-        });
-
-      const packCapacity = c.packQuantity || matchingRecipeIng?.packQuantity || (c.name.toLowerCase().includes("milk") ? 500 : (c.unit === "kg" || c.unit === "L") ? 1000 : 500);
-      const packSubUnit = c.packUnit || matchingRecipeIng?.packUnit || (c.name.toLowerCase().includes("milk") ? "ml" : ["kg", "g"].includes(c.unit) ? "g" : ["l", "ml"].includes(c.unit) ? "ml" : "ml");
-
-      const stockFormatted = formatRawStockDisplay(
-        c.stockQuantity,
-        c.unit,
-        packCapacity,
-        packSubUnit
-      );
-
-      const totalPurchasedFormatted = formatRawStockDisplay(
-        totalPurchased,
-        c.unit,
-        packCapacity,
-        packSubUnit
-      );
-
-      return {
-        ...c,
-        packCapacity,
-        packSubUnit,
-        stockFormatted,
-        totalPurchasedFormatted,
-        recipeInfo: matchingRecipeIng || null,
-        totalPurchasedQty: Number(totalPurchased.toFixed(2)),
-        totalSpent: Math.round(totalSpend),
-        suppliersList: suppliersArr.length > 0 ? suppliersArr : [c.supplierName || "Walk-in Supplier"],
-        latestSupplier: suppliersArr[0] || c.supplierName || "Walk-in Supplier",
-        history: c.history.sort((a, b) => (b.parsedDate || 0) - (a.parsedDate || 0))
-      };
-    });
-
-    // Apply search filter
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase().trim();
-      return list.filter((c) =>
-        c.name.toLowerCase().includes(q) ||
-        c.category.toLowerCase().includes(q) ||
-        (c.branchName && c.branchName.toLowerCase().includes(q)) ||
-        c.suppliersList.some((s) => s.toLowerCase().includes(q))
-      );
+      return result.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    } catch (e) {
+      console.error("aggregatedCards error", e);
+      return [];
     }
-
-    return list.sort((a, b) => a.name.localeCompare(b.name));
-  }, [rawMaterialsList, shopProductsList, purchasesList, searchQuery, userRecipes, internalBranchId, branches]);
+  }, [rawMaterialsList, shopProductsList, purchasesList, searchQuery, userRecipes, internalBranchId, safeBranchesArr, internalTerminalId, resolvedPrimaryTerminalId, safeTerminals, resolvedActiveTerminal?.name, internalBranchName]);
 
   // Summary Metrics
   const summary = useMemo(() => {
-    let totalSpend = 0;
-    let totalQty = 0;
-    const suppliersSet = new Set();
-    const itemsSet = new Set();
+    try {
+      let totalSpend = 0;
+      let totalQty = 0;
+      const suppliersSet = new Set();
+      const itemsSet = new Set();
+      const recs = Array.isArray(filteredRecords) ? filteredRecords : [];
+      const cards = Array.isArray(aggregatedCards) ? aggregatedCards : [];
 
-    filteredRecords.forEach((r) => {
-      totalSpend += Number(r.totalAmount || 0);
-      totalQty += Number(r.qty || 0);
-      if (r.supplierName) suppliersSet.add(r.supplierName.trim().toLowerCase());
-      if (r.itemName) itemsSet.add(r.itemName.trim().toLowerCase());
-    });
+      recs.forEach((r) => {
+        totalSpend += Number(r?.totalAmount || 0);
+        totalQty += Number(r?.qty || 0);
+        if (r?.supplierName) suppliersSet.add(String(r.supplierName).trim().toLowerCase());
+        if (r?.itemName) itemsSet.add(String(r.itemName).trim().toLowerCase());
+      });
 
-    return {
-      totalSpend: Math.round(totalSpend),
-      totalQty: Number(totalQty.toFixed(1)),
-      itemCount: itemsSet.size || aggregatedCards.length,
-      supplierCount: suppliersSet.size || 1
-    };
+      return {
+        totalSpend: Math.round(totalSpend),
+        totalQty: Number(totalQty.toFixed(1)),
+        itemCount: itemsSet.size || cards.length,
+        supplierCount: suppliersSet.size || 1,
+        totalCash: 0,
+        totalUpi: 0,
+        totalCredit: 0,
+        recordCount: recs.length
+      };
+    } catch (e) {
+      console.error("summary error", e);
+      return { totalSpend: 0, totalQty: 0, itemCount: 0, supplierCount: 1, totalCash: 0, totalUpi: 0, totalCredit: 0, recordCount: 0 };
+    }
   }, [filteredRecords, aggregatedCards]);
+
+  const safeFilteredRecords = Array.isArray(filteredRecords) ? filteredRecords : [];
+  const safeAggregatedCards = Array.isArray(aggregatedCards) ? aggregatedCards : [];
+  const safeSummary = summary && typeof summary === "object" ? summary : { totalSpend: 0, totalCash: 0, totalUpi: 0, totalCredit: 0, itemCount: 0, recordCount: 0, totalQty: 0, supplierCount: 0 };
 
   // Export CSV
   const handleExportCsv = () => {
-    if (filteredRecords.length === 0) {
+    if (safeFilteredRecords.length === 0) {
       alert("No purchase records to export.");
       return;
     }
@@ -1502,7 +1524,7 @@ export default function PurchaseReport({
       "Notes"
     ];
 
-    const rows = filteredRecords.map((r) => [
+    const rows = safeFilteredRecords.map((r) => [
       `"${(r.billNo || "").replace(/"/g, '""')}"`,
       r.purchaseDate || formatSafeIsoDate(r.parsedDate),
       `"${(r.itemName || "").replace(/"/g, '""')}"`,
@@ -1530,9 +1552,9 @@ export default function PurchaseReport({
   // Generate Clean Standalone HTML for Official Purchase Invoice Report
   const generatePurchaseReportPrintHtml = () => {
     const sName = userProfile.storeName || userProfile.businessName || "Turf Cafe";
-    const activeB = branches.find((b) => b.id === internalBranchId);
+    const activeB = safeBranchesArr.find((b) => b.id === internalBranchId);
     const bName = internalBranchId === "all" ? "All Outlets Combined" : (activeB?.name || internalBranchName || userProfile.branchName || "");
-    const tLabel = terminalsList.length > 0
+    const tLabel = safeTerminals.length > 0
       ? (internalTerminalId === "all" ? "All Terminals Combined" : (resolvedActiveTerminal?.name ? `${resolvedActiveTerminal.name}${resolvedActiveTerminal.floorName ? ` (${resolvedActiveTerminal.floorName})` : ""}` : ""))
       : "";
     const phone = userProfile.phone || userProfile.phoneNumber || "";
@@ -1569,7 +1591,7 @@ export default function PurchaseReport({
       ? "Official kitchen provisions, raw materials & grocery purchase invoices log"
       : "Official inventory stock purchases & vendor supplies log";
 
-    const rowsHtml = filteredRecords.map((r, idx) => {
+    const rowsHtml = safeFilteredRecords.map((r, idx) => {
       const dStr = r.purchaseDate || formatSafeIsoDate(r.parsedDate);
       const bNo = r.billNo || "DIRECT";
       const iName = r.itemName || "Item";
@@ -1792,13 +1814,13 @@ export default function PurchaseReport({
           <tbody>
             ${rowsHtml || `<tr><td colspan="10" style="text-align: center; padding: 25px; color: #64748b;">No purchase records found for the selected period.</td></tr>`}
           </tbody>
-          ${filteredRecords.length > 0 ? `
+          ${safeFilteredRecords.length > 0 ? `
             <tfoot>
               <tr class="tfoot-grand">
-                <td colspan="5" style="text-align: right;">GRAND TOTAL (${filteredRecords.length} Invoices):</td>
-                <td style="text-align: right;">${summary.totalQty} Units</td>
+                <td colspan="5" style="text-align: right;">GRAND TOTAL (${safeFilteredRecords.length} Invoices):</td>
+                <td style="text-align: right;">${safeSummary.totalQty || 0} Units</td>
                 <td></td>
-                <td style="text-align: right; color: #15803d; font-size: 11px;">₹${summary.totalSpend.toLocaleString("en-IN")}</td>
+                <td style="text-align: right; color: #15803d; font-size: 11px;">₹${safeSummary.totalSpend.toLocaleString("en-IN")}</td>
                 <td colspan="2"></td>
               </tr>
             </tfoot>
@@ -1822,7 +1844,7 @@ export default function PurchaseReport({
 
   // Dedicated Print Function - Isolates Purchase Invoice Report from the rest of the web app
   const handlePrint = () => {
-    if (filteredRecords.length === 0) {
+    if (safeFilteredRecords.length === 0) {
       alert("No purchase invoice records found to print.");
       return;
     }
@@ -1887,6 +1909,7 @@ export default function PurchaseReport({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [filteredRecords, summary, reportMode, dateFilter, customStartDate, customEndDate, paymentFilter, userProfile]);
 
+  try {
   return (
     <div style={styles.container}>
       {/* Top Header Bar */}
@@ -1932,7 +1955,7 @@ export default function PurchaseReport({
       </div>
 
       {/* Active Terminal Switcher Strip (Strict Per-Terminal Purchase & Stock Isolation) */}
-      {terminalsList.length > 0 && (
+      {safeTerminals.length > 0 && (
         <div className="no-print" style={{
           display: "flex",
           alignItems: "center",
@@ -1949,7 +1972,7 @@ export default function PurchaseReport({
             <span style={{ fontSize: "12px", fontWeight: "800", color: "#0f172a" }}>
               🖥️ Active Terminal Scope:
             </span>
-            {terminalsList.map((t) => {
+            {safeTerminals.map((t) => {
               const isSelected = internalTerminalId === t.id;
               return (
                 <button
@@ -2006,7 +2029,7 @@ export default function PurchaseReport({
             <span style={styles.statLabel}>Total Purchase Expenditure</span>
             <span style={{ fontSize: "20px" }}>💰</span>
           </div>
-          <div style={styles.statValue}>₹{summary.totalSpend.toLocaleString("en-IN")}</div>
+          <div style={styles.statValue}>₹{safeSummary.totalSpend.toLocaleString("en-IN")}</div>
           <div style={styles.statSub}>For selected period & filters</div>
         </div>
 
@@ -2015,7 +2038,7 @@ export default function PurchaseReport({
             <span style={styles.statLabel}>Total Inventory Items</span>
             <span style={{ fontSize: "20px" }}>📦</span>
           </div>
-          <div style={styles.statValue}>{aggregatedCards.length}</div>
+          <div style={styles.statValue}>{safeAggregatedCards.length}</div>
           <div style={styles.statSub}>Items in Shop Inventory</div>
         </div>
 
@@ -2024,7 +2047,7 @@ export default function PurchaseReport({
             <span style={styles.statLabel}>Total Quantity Purchased</span>
             <span style={{ fontSize: "20px" }}>⚖️</span>
           </div>
-          <div style={styles.statValue}>{summary.totalQty}</div>
+          <div style={styles.statValue}>{safeSummary.totalQty || 0}</div>
           <div style={styles.statSub}>Total Units / Weight in Inventory</div>
         </div>
 
@@ -2033,7 +2056,7 @@ export default function PurchaseReport({
             <span style={styles.statLabel}>Active Suppliers / Vendors</span>
             <span style={{ fontSize: "20px" }}>🚚</span>
           </div>
-          <div style={styles.statValue}>{summary.supplierCount}</div>
+          <div style={styles.statValue}>{safeSummary.supplierCount || 0}</div>
           <div style={styles.statSub}>Suppliers in selected records</div>
         </div>
       </div>
@@ -2063,7 +2086,7 @@ export default function PurchaseReport({
               }}
             >
               <span>🖼️</span>
-              <span>Items Grid View ({aggregatedCards.length})</span>
+              <span>Items Grid View ({safeAggregatedCards.length})</span>
             </button>
             <button
               type="button"
@@ -2085,7 +2108,7 @@ export default function PurchaseReport({
               }}
             >
               <span>📋</span>
-              <span>Invoices Table ({filteredRecords.length})</span>
+              <span>Invoices Table ({safeFilteredRecords.length})</span>
             </button>
           </div>
         </div>
@@ -2188,11 +2211,11 @@ export default function PurchaseReport({
             <div style={{ textAlign: "center", padding: "60px", color: "#64748b", fontWeight: "700" }}>
               Loading purchased stock items...
             </div>
-          ) : aggregatedCards.length === 0 ? (
+          ) : safeAggregatedCards.length === 0 ? (
             <div style={{ textAlign: "center", padding: "60px", backgroundColor: "#fff", borderRadius: "14px", border: "1px dashed #cbd5e1" }}>
               <div style={{ fontSize: "36px", marginBottom: "8px" }}>🛒</div>
               <div style={{ fontSize: "16px", fontWeight: "800", color: "#0f172a" }}>
-                No Purchased Stock Found in {resolvedActiveTerminal?.name || branches.find(b => b.id === internalBranchId)?.name || internalBranchName || "Selected Outlet"}
+                No Purchased Stock Found in {resolvedActiveTerminal?.name || safeBranchesArr.find((b) => b.id === internalBranchId)?.name || internalBranchName || "Selected Outlet"}
               </div>
               <p style={{ color: "#64748b", fontSize: "13px", marginTop: "4px" }}>
                 {resolvedActiveTerminal
@@ -2204,12 +2227,12 @@ export default function PurchaseReport({
                 onClick={openNewPurchaseModal}
                 style={{ ...styles.recordBtn, marginTop: "12px", display: "inline-flex" }}
               >
-                ➕ Record First Purchase for {resolvedActiveTerminal?.name || branches.find(b => b.id === internalBranchId)?.name || internalBranchName}
+                ➕ Record First Purchase for {resolvedActiveTerminal?.name || safeBranchesArr.find((b) => b.id === internalBranchId)?.name || internalBranchName}
               </button>
             </div>
           ) : (
             <div style={styles.productGrid}>
-              {aggregatedCards.map((item) => {
+              {safeAggregatedCards.map((item) => {
                 const imgUrl = getGroceryImage(item.name, item.category, item.image);
                 const isLow = item.stockQuantity <= item.minStockAlert;
 
@@ -2387,12 +2410,12 @@ export default function PurchaseReport({
             <div style={{ fontWeight: "800", fontSize: "14px", color: "#1e293b" }}>
               {reportMode === "restaurant" ? "Grocery Purchase Invoices & Stock Log" : "Stock Purchase Invoices & Product Log"}
               <span style={{ marginLeft: "8px", color: "#64748b", fontWeight: "600", fontSize: "12px" }}>
-                ({filteredRecords.length} records found)
+                ({safeFilteredRecords.length} records found)
               </span>
             </div>
-            {filteredRecords.length > 0 && (
+            {safeFilteredRecords.length > 0 && (
               <div style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a" }}>
-                Total: <span style={{ color: "#16a34a" }}>₹{summary.totalSpend.toLocaleString("en-IN")}</span>
+                Total: <span style={{ color: "#16a34a" }}>₹{safeSummary.totalSpend.toLocaleString("en-IN")}</span>
               </div>
             )}
           </div>
@@ -2420,7 +2443,7 @@ export default function PurchaseReport({
                       Loading purchase records...
                     </td>
                   </tr>
-                ) : filteredRecords.length === 0 ? (
+                ) : safeFilteredRecords.length === 0 ? (
                   <tr>
                     <td colSpan={internalBranchId === "all" ? 10 : 9} style={{ padding: "50px", textAlign: "center", color: "#94a3b8" }}>
                       <div style={{ fontSize: "32px", marginBottom: "6px" }}>🛒</div>
@@ -2429,7 +2452,7 @@ export default function PurchaseReport({
                     </td>
                   </tr>
                 ) : (
-                  filteredRecords.map((r, idx) => {
+                  safeFilteredRecords.map((r, idx) => {
                     const dateStr = r.purchaseDate || formatSafeIsoDate(r.parsedDate);
                     const isEven = idx % 2 === 0;
                     return (
@@ -2483,18 +2506,18 @@ export default function PurchaseReport({
                   })
                 )}
               </tbody>
-              {filteredRecords.length > 0 && (
+              {safeFilteredRecords.length > 0 && (
                 <tfoot>
                   <tr style={{ backgroundColor: "#f8fafc", borderTop: "2px solid #cbd5e1", fontWeight: "800" }}>
                     <td colSpan={internalBranchId === "all" ? 5 : 4} style={{ padding: "12px 14px", textAlign: "right", color: "#334155" }}>
-                      Grand Total ({filteredRecords.length} entries):
+                      Grand Total ({safeFilteredRecords.length} entries):
                     </td>
                     <td style={{ padding: "12px 14px", textAlign: "right", color: "#0f172a" }}>
-                      {summary.totalQty} Units
+                      {safeSummary.totalQty || 0} Units
                     </td>
                     <td style={{ padding: "12px 14px" }}></td>
                     <td style={{ padding: "12px 14px", textAlign: "right", color: "#16a34a", fontSize: "15px" }}>
-                      ₹{summary.totalSpend.toLocaleString("en-IN")}
+                      ₹{safeSummary.totalSpend.toLocaleString("en-IN")}
                     </td>
                     <td colSpan="2"></td>
                   </tr>
@@ -2530,7 +2553,7 @@ export default function PurchaseReport({
                     {selectedItemDetail.name}
                   </h3>
                   <div style={{ fontSize: "12px", color: "#64748b", marginTop: "2px" }}>
-                    Category: <strong>{selectedItemDetail.category}</strong> • Base Unit: <strong>{selectedItemDetail.unit}</strong> • Outlet: <strong style={{ color: "#4f46e5" }}>{selectedItemDetail.branchName || branches.find(b => b.id === internalBranchId)?.name || internalBranchName || "Main Outlet"}</strong>
+                    Category: <strong>{selectedItemDetail.category}</strong> • Base Unit: <strong>{selectedItemDetail.unit}</strong> • Outlet: <strong style={{ color: "#4f46e5" }}>{selectedItemDetail.branchName || safeBranchesArr.find((b) => b.id === internalBranchId)?.name || internalBranchName || "Main Outlet"}</strong>
                   </div>
                 </div>
               </div>
@@ -3146,7 +3169,7 @@ export default function PurchaseReport({
                 />
               </div>
 
-              {terminalsList.length > 0 && (
+              {safeTerminals.length > 0 && (
                 <div style={{ marginBottom: "14px" }}>
                   <label style={styles.modalLabel}>Assigned Terminal</label>
                   <select
@@ -3154,7 +3177,7 @@ export default function PurchaseReport({
                     onChange={(e) => setEditTerminalId(e.target.value)}
                     style={styles.modalInput}
                   >
-                    {terminalsList.map((t) => (
+                    {safeTerminals.map((t) => (
                       <option key={t.id} value={t.id}>
                         🖥️ {t.name}{t.floorName ? ` (${t.floorName})` : ""}
                       </option>
@@ -3286,10 +3309,10 @@ export default function PurchaseReport({
                   }}>
                     <span>📍 Outlet:</span>
                     <span>
-                      {branches.find(b => b.id === (internalBranchId !== "all" ? internalBranchId : (branches[0]?.id || "main_branch")))?.name || internalBranchName}
+                      {safeBranchesArr.find((b) => b.id === (internalBranchId !== "all" ? internalBranchId : (safeBranchesArr[0]?.id || "main_branch")))?.name || internalBranchName}
                     </span>
                   </div>
-                  {(resolvedActiveTerminal || terminalsList.find((t) => t.id === resolvedPrimaryTerminalId)) && (
+                  {(resolvedActiveTerminal || safeTerminals.find((t) => t.id === resolvedPrimaryTerminalId)) && (
                     <div style={{
                       display: "inline-flex",
                       alignItems: "center",
@@ -3304,7 +3327,7 @@ export default function PurchaseReport({
                     }}>
                       <span>🖥️ Terminal:</span>
                       <span>
-                        {(resolvedActiveTerminal || terminalsList.find((t) => t.id === resolvedPrimaryTerminalId))?.name}
+                        {(resolvedActiveTerminal || safeTerminals.find((t) => t.id === resolvedPrimaryTerminalId))?.name}
                       </span>
                     </div>
                   )}
@@ -4262,6 +4285,15 @@ export default function PurchaseReport({
       )}
     </div>
   );
+  } catch (e) {
+    console.error("PurchaseReport render error", e);
+    return (
+      <div style={{ padding: 24, background: "#fff", borderRadius: 12, border: "1px solid #fecaca", color: "#991b1b" }}>
+        <div style={{ fontWeight: 800, marginBottom: 6 }}>Purchase Report load error</div>
+        <div style={{ fontSize: 13 }}>{String(e?.message || e)}</div>
+      </div>
+    );
+  }
 }
 
 const styles = {
