@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { collection, doc, onSnapshot } from "firebase/firestore";
 import { hasFinancePermission } from "../../utils/authSession";
 import { formatDateShort, formatINR, toIsoDateString } from "../../utils/financeService";
 import {
@@ -11,8 +12,15 @@ import {
   getSalaryDocId,
   getSalaryRecordTotals,
   recordStaffSalaryPayment,
+  savePayrollRules,
   saveStaffSalaryConfig,
 } from "../../utils/staffSalaryService";
+import {
+  DEFAULT_PAYROLL_RULES,
+  calculateSalaryWithDeductions,
+  normalizePayrollRules,
+} from "../../utils/attendanceUtils";
+import AttendanceTimeInput from "../../components/AttendanceTimeInput";
 import { financeStyles, getBadgeColors } from "./financeStyles";
 
 function StatusBadge({ status }) {
@@ -73,6 +81,12 @@ export default function StaffSalary({
   const [salaryMonth, setSalaryMonth] = useState(() => getSalaryMonthKey());
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [attendanceDocs, setAttendanceDocs] = useState([]);
+  const [payrollRules, setPayrollRules] = useState(DEFAULT_PAYROLL_RULES);
+
+  const [rulesModalOpen, setRulesModalOpen] = useState(false);
+  const [rulesForm, setRulesForm] = useState(DEFAULT_PAYROLL_RULES);
+
   const [configModal, setConfigModal] = useState(null);
   const [configSalary, setConfigSalary] = useState("");
   const [configTerminal, setConfigTerminal] = useState("legacy_counter");
@@ -89,14 +103,39 @@ export default function StaffSalary({
     hasFinancePermission(actorContext, "record_expense_payment") ||
     hasFinancePermission(actorContext, "manage_income");
 
+  useEffect(() => {
+    if (!db || !shopId) return undefined;
+    const unsubAtt = onSnapshot(
+      collection(db, "users", shopId, "staff_attendance"),
+      (snap) => {
+        setAttendanceDocs(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      () => {}
+    );
+    const unsubRules = onSnapshot(
+      doc(db, "users", shopId, "finance_settings", "payroll_rules"),
+      (snap) => {
+        if (snap.exists()) {
+          const norm = normalizePayrollRules(snap.data());
+          setPayrollRules(norm);
+        }
+      },
+      () => {}
+    );
+    return () => {
+      unsubAtt();
+      unsubRules();
+    };
+  }, [db, shopId]);
+
   const terminalOptions = useMemo(() => {
     if (terminals.length > 0) return terminals;
     return [{ id: "legacy_counter", name: "Main Counter", code: "MAIN" }];
   }, [terminals]);
 
   const rows = useMemo(
-    () => buildSalaryRows(staffList, salaryRecords, salaryMonth),
-    [staffList, salaryRecords, salaryMonth]
+    () => buildSalaryRows(staffList, salaryRecords, salaryMonth, attendanceDocs, payrollRules),
+    [staffList, salaryRecords, salaryMonth, attendanceDocs, payrollRules]
   );
 
   const filteredRows = useMemo(() => {
@@ -113,6 +152,8 @@ export default function StaffSalary({
   const summary = useMemo(() => {
     return rows.reduce(
       (acc, row) => {
+        acc.base += row.baseSalary;
+        acc.deduction += row.deductionAmount;
         acc.monthly += row.monthlySalary;
         acc.paid += row.amountPaid;
         acc.pending += row.pendingAmount;
@@ -121,7 +162,7 @@ export default function StaffSalary({
         if (row.pendingAmount > 0) acc.pendingEmployees += 1;
         return acc;
       },
-      { monthly: 0, paid: 0, pending: 0, employees: 0, paidEmployees: 0, pendingEmployees: 0 }
+      { base: 0, deduction: 0, monthly: 0, paid: 0, pending: 0, employees: 0, paidEmployees: 0, pendingEmployees: 0 }
     );
   }, [rows]);
 
@@ -134,7 +175,7 @@ export default function StaffSalary({
 
   const openConfigModal = (row) => {
     setConfigModal(row);
-    setConfigSalary(String(row.monthlySalary || ""));
+    setConfigSalary(String(row.baseSalary || ""));
     setConfigTerminal(row.terminalId || terminalOptions[0]?.id || "legacy_counter");
   };
 
@@ -147,14 +188,48 @@ export default function StaffSalary({
     setPaymentNote("");
   };
 
+  const openRulesModal = () => {
+    setRulesForm({ ...payrollRules });
+    setRulesModalOpen(true);
+  };
+
+  const handleSaveRules = async (event) => {
+    event.preventDefault();
+    try {
+      setSaving(true);
+      const saved = await savePayrollRules(db, shopId, rulesForm, actorContext);
+      setPayrollRules(saved);
+      setRulesModalOpen(false);
+      onToast("Salary deduction rules saved.", "success");
+    } catch (err) {
+      onToast(err.message, "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const configPreview = useMemo(() => {
+    if (!configModal) return null;
+    return calculateSalaryWithDeductions({
+      baseSalary: Number(configSalary) || 0,
+      attendanceSummary: configModal.attendanceSummary || {},
+      rules: payrollRules,
+    });
+  }, [configModal, configSalary, payrollRules]);
+
   const handleSaveConfig = async (event) => {
     event.preventDefault();
     if (!configModal) return;
-    const monthlySalary = Number(configSalary);
-    if (!Number.isFinite(monthlySalary) || monthlySalary <= 0) {
-      onToast("Enter a valid monthly salary.", "error");
+    const baseSalary = Number(configSalary);
+    if (!Number.isFinite(baseSalary) || baseSalary <= 0) {
+      onToast("Enter a valid base monthly salary.", "error");
       return;
     }
+    const calc = calculateSalaryWithDeductions({
+      baseSalary,
+      attendanceSummary: configModal.attendanceSummary || {},
+      rules: payrollRules,
+    });
     const terminal = terminalOptions.find((item) => item.id === configTerminal);
     try {
       setSaving(true);
@@ -166,7 +241,11 @@ export default function StaffSalary({
           staffName: configModal.name || configModal.staffId,
           role: configModal.role || "",
           salaryMonth,
-          monthlySalary,
+          baseSalary,
+          deductionAmount: calc.totalDeduction,
+          deductionBreakdown: calc,
+          attendanceSummary: configModal.attendanceSummary || {},
+          netSalary: calc.netSalary,
           terminalId: configTerminal,
           terminalName: terminal?.name || "Main Counter",
         },
@@ -198,6 +277,10 @@ export default function StaffSalary({
           terminalId: paymentTerminal,
           terminalName: terminal?.name || "Main Counter",
           note: paymentNote,
+          effectiveNetSalary: paymentModal.monthlySalary,
+          deductionAmount: paymentModal.deductionAmount,
+          deductionBreakdown: paymentModal.deductionBreakdown,
+          attendanceSummary: paymentModal.attendanceSummary,
         },
         actorContext
       );
@@ -216,10 +299,10 @@ export default function StaffSalary({
         <div>
           <h2 style={financeStyles.sectionTitle}>Staff salary</h2>
           <p style={financeStyles.sectionSub}>
-            Configure monthly salary and record payments against existing staff accounts.
+            Auto-calculates deductions for leave, half duty, absent &amp; late arrivals from attendance.
           </p>
         </div>
-        <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: "10px", alignItems: "flex-end", flexWrap: "wrap" }}>
           <label style={styles.monthLabel}>
             Salary month
             <input
@@ -229,14 +312,21 @@ export default function StaffSalary({
               style={{ ...financeStyles.input, width: "170px" }}
             />
           </label>
+          {canManageSalary && (
+            <button type="button" onClick={openRulesModal} style={financeStyles.secondaryBtn}>
+              ⚙️ Deduction Rules
+            </button>
+          )}
         </div>
       </div>
 
       <div style={financeStyles.kpiGrid}>
         <div style={{ ...financeStyles.kpiCard, borderTop: "3px solid #8b5cf6" }}>
-          <span style={financeStyles.kpiLabel}>Monthly Salary</span>
+          <span style={financeStyles.kpiLabel}>Net Payable Salary</span>
           <div style={financeStyles.kpiValue}>{formatINR(summary.monthly)}</div>
-          <div style={financeStyles.kpiSub}>{summary.employees} active staff</div>
+          <div style={financeStyles.kpiSub}>
+            Base {formatINR(summary.base)} • Cut {formatINR(summary.deduction)}
+          </div>
         </div>
         <div style={{ ...financeStyles.kpiCard, borderTop: "3px solid #10b981" }}>
           <span style={financeStyles.kpiLabel}>Paid</span>
@@ -261,14 +351,16 @@ export default function StaffSalary({
         <div style={financeStyles.cardHeader}>
           <div>
             <h3 style={financeStyles.cardTitle}>Salary register</h3>
-            <span style={styles.cardCaption}>{formatSalaryMonth(salaryMonth)}</span>
+            <span style={styles.cardCaption}>
+              {formatSalaryMonth(salaryMonth)} • Shift {payrollRules.shiftStartTime} ({payrollRules.graceMinutes}m grace)
+            </span>
           </div>
           <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
             <input
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               placeholder="Search employee or staff ID"
-              style={{ ...financeStyles.input, width: "230px" }}
+              style={{ ...financeStyles.input, width: "220px" }}
             />
             <select
               value={statusFilter}
@@ -291,8 +383,10 @@ export default function StaffSalary({
               <thead>
                 <tr>
                   <th style={financeStyles.th}>Employee</th>
-                  <th style={financeStyles.th}>Designation</th>
-                  <th style={{ ...financeStyles.th, textAlign: "right" }}>Monthly Salary</th>
+                  <th style={financeStyles.th}>Attendance</th>
+                  <th style={{ ...financeStyles.th, textAlign: "right" }}>Base Salary</th>
+                  <th style={{ ...financeStyles.th, textAlign: "right" }}>Deduction</th>
+                  <th style={{ ...financeStyles.th, textAlign: "right" }}>Net Payable</th>
                   <th style={{ ...financeStyles.th, textAlign: "right" }}>Paid</th>
                   <th style={{ ...financeStyles.th, textAlign: "right" }}>Pending</th>
                   <th style={financeStyles.th}>Status</th>
@@ -300,56 +394,186 @@ export default function StaffSalary({
                 </tr>
               </thead>
               <tbody>
-                {filteredRows.map((row) => (
-                  <tr key={row.staffId}>
-                    <td style={financeStyles.td}>
-                      <strong>{row.name || row.staffId}</strong>
-                      <div style={styles.tableSub}>{row.staffId}</div>
-                    </td>
-                    <td style={financeStyles.td}>
-                      {String(row.role || "Staff").replace(/_/g, " ")}
-                    </td>
-                    <td style={{ ...financeStyles.td, textAlign: "right", fontWeight: 700 }}>
-                      {row.monthlySalary > 0 ? formatINR(row.monthlySalary) : "Not configured"}
-                    </td>
-                    <td style={{ ...financeStyles.td, textAlign: "right" }}>{formatINR(row.amountPaid)}</td>
-                    <td style={{ ...financeStyles.td, textAlign: "right" }}>{formatINR(row.pendingAmount)}</td>
-                    <td style={financeStyles.td}>
-                      <StatusBadge status={row.status} />
-                    </td>
-                    <td style={financeStyles.td}>
-                      <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
-                        {canManageSalary && (
-                          <button type="button" onClick={() => openConfigModal(row)} style={styles.smallBtn}>
-                            {row.hasConfig ? "Edit salary" : "Configure"}
-                          </button>
+                {filteredRows.map((row) => {
+                  const att = row.attendanceSummary || {};
+                  const bd = row.deductionBreakdown || {};
+                  const cutParts = [];
+                  if (bd.absentCut > 0) cutParts.push(`A: ${formatINR(bd.absentCut)}`);
+                  if (bd.halfDayCut > 0) cutParts.push(`H: ${formatINR(bd.halfDayCut)}`);
+                  if (bd.leaveCut > 0) cutParts.push(`L: ${formatINR(bd.leaveCut)}`);
+                  if (bd.lateCut > 0) cutParts.push(`Late: ${formatINR(bd.lateCut)}`);
+
+                  return (
+                    <tr key={row.staffId}>
+                      <td style={financeStyles.td}>
+                        <strong>{row.name || row.staffId}</strong>
+                        <div style={styles.tableSub}>
+                          {row.staffId} • {String(row.role || "Staff").replace(/_/g, " ")}
+                        </div>
+                      </td>
+                      <td style={financeStyles.td}>
+                        <div style={{ display: "flex", gap: "4px", flexWrap: "wrap", fontSize: "11px", fontWeight: 700 }}>
+                          <span style={{ ...styles.attChip, backgroundColor: "#dcfce7", color: "#166534" }}>P:{att.present || 0}</span>
+                          <span style={{ ...styles.attChip, backgroundColor: "#fef3c7", color: "#b45309" }}>H:{att.halfDay || 0}</span>
+                          <span style={{ ...styles.attChip, backgroundColor: "#e0e7ff", color: "#4338ca" }}>L:{att.leave || 0}</span>
+                          <span style={{ ...styles.attChip, backgroundColor: "#fee2e2", color: "#991b1b" }}>A:{att.absent || 0}</span>
+                          {(att.lateCount || 0) > 0 && (
+                            <span style={{ ...styles.attChip, backgroundColor: "#ffedd5", color: "#c2410c" }}>
+                              Late:{att.lateCount}
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td style={{ ...financeStyles.td, textAlign: "right", fontWeight: 700 }}>
+                        {row.baseSalary > 0 ? formatINR(row.baseSalary) : "Not set"}
+                      </td>
+                      <td style={{ ...financeStyles.td, textAlign: "right" }}>
+                        {row.deductionAmount > 0 ? (
+                          <div>
+                            <span style={{ color: "#dc2626", fontWeight: 700 }}>
+                              -{formatINR(row.deductionAmount)}
+                            </span>
+                            {cutParts.length > 0 && (
+                              <div style={styles.tableSub}>{cutParts.join(" • ")}</div>
+                            )}
+                          </div>
+                        ) : (
+                          <span style={{ color: "#94a3b8" }}>₹0</span>
                         )}
-                        {canManageSalary && (
-                          <button
-                            type="button"
-                            onClick={() => openPaymentModal(row)}
-                            disabled={!row.hasConfig || row.pendingAmount <= 0}
-                            style={{
-                              ...styles.smallPrimaryBtn,
-                              opacity: !row.hasConfig || row.pendingAmount <= 0 ? 0.45 : 1,
-                              cursor: !row.hasConfig || row.pendingAmount <= 0 ? "not-allowed" : "pointer",
-                            }}
-                          >
-                            Pay
+                      </td>
+                      <td style={{ ...financeStyles.td, textAlign: "right", fontWeight: 800, color: "#0f172a" }}>
+                        {row.baseSalary > 0 ? formatINR(row.monthlySalary) : "—"}
+                      </td>
+                      <td style={{ ...financeStyles.td, textAlign: "right" }}>{formatINR(row.amountPaid)}</td>
+                      <td style={{ ...financeStyles.td, textAlign: "right" }}>{formatINR(row.pendingAmount)}</td>
+                      <td style={financeStyles.td}>
+                        <StatusBadge status={row.status} />
+                      </td>
+                      <td style={financeStyles.td}>
+                        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                          {canManageSalary && (
+                            <button type="button" onClick={() => openConfigModal(row)} style={styles.smallBtn}>
+                              {row.hasConfig ? "Edit" : "Set Salary"}
+                            </button>
+                          )}
+                          {canManageSalary && (
+                            <button
+                              type="button"
+                              onClick={() => openPaymentModal(row)}
+                              disabled={!row.hasConfig || row.pendingAmount <= 0}
+                              style={{
+                                ...styles.smallPrimaryBtn,
+                                opacity: !row.hasConfig || row.pendingAmount <= 0 ? 0.45 : 1,
+                                cursor: !row.hasConfig || row.pendingAmount <= 0 ? "not-allowed" : "pointer",
+                              }}
+                            >
+                              Pay
+                            </button>
+                          )}
+                          <button type="button" onClick={() => setHistoryModal(row)} style={styles.smallBtn}>
+                            History
                           </button>
-                        )}
-                        <button type="button" onClick={() => setHistoryModal(row)} style={styles.smallBtn}>
-                          History
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </div>
+
+      {rulesModalOpen && (
+        <ModalShell
+          title="Attendance & Late Deduction Rules"
+          subtitle="Applied automatically to monthly salary calculation"
+          onClose={() => setRulesModalOpen(false)}
+        >
+          <form onSubmit={handleSaveRules}>
+            <div style={financeStyles.formGrid2}>
+              <div>
+                <label style={financeStyles.fieldLabel}>Shift Start Time</label>
+                <AttendanceTimeInput
+                  value={rulesForm.shiftStartTime}
+                  onChange={(val) => setRulesForm((prev) => ({ ...prev, shiftStartTime: val }))}
+                  placeholder="09:00 AM"
+                  style={{ width: "100%" }}
+                />
+              </div>
+              <div>
+                <label style={financeStyles.fieldLabel}>Late Grace (Minutes)</label>
+                <input
+                  type="number"
+                  min="0"
+                  max="180"
+                  value={rulesForm.graceMinutes}
+                  onChange={(e) => setRulesForm((prev) => ({ ...prev, graceMinutes: Number(e.target.value || 0) }))}
+                  style={financeStyles.input}
+                />
+              </div>
+              <div>
+                <label style={financeStyles.fieldLabel}>Working Days / Month</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="31"
+                  value={rulesForm.workingDaysInMonth}
+                  onChange={(e) => setRulesForm((prev) => ({ ...prev, workingDaysInMonth: Number(e.target.value || 30) }))}
+                  style={financeStyles.input}
+                />
+              </div>
+              <div>
+                <label style={financeStyles.fieldLabel}>Paid Leave Days / Month</label>
+                <input
+                  type="number"
+                  min="0"
+                  max="15"
+                  value={rulesForm.paidLeaveDays}
+                  onChange={(e) => setRulesForm((prev) => ({ ...prev, paidLeaveDays: Number(e.target.value || 0) }))}
+                  style={financeStyles.input}
+                />
+              </div>
+              <div>
+                <label style={financeStyles.fieldLabel}>Late Deduction Mode</label>
+                <select
+                  value={rulesForm.lateDeductionType}
+                  onChange={(e) => setRulesForm((prev) => ({ ...prev, lateDeductionType: e.target.value }))}
+                  style={{ ...financeStyles.select, width: "100%" }}
+                >
+                  <option value="fixed">Fixed ₹ per Late</option>
+                  <option value="quarter_day">0.25 Day Salary per Late</option>
+                  <option value="half_day">Half Day Salary per Late</option>
+                  <option value="per_minute">₹ per Late Minute</option>
+                </select>
+              </div>
+              {(rulesForm.lateDeductionType === "fixed" || rulesForm.lateDeductionType === "per_minute") && (
+                <div>
+                  <label style={financeStyles.fieldLabel}>
+                    {rulesForm.lateDeductionType === "per_minute" ? "Amount per Minute (₹)" : "Amount per Late (₹)"}
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={rulesForm.lateDeductionAmount}
+                    onChange={(e) => setRulesForm((prev) => ({ ...prev, lateDeductionAmount: Number(e.target.value || 0) }))}
+                    style={financeStyles.input}
+                  />
+                </div>
+              )}
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "18px" }}>
+              <button type="button" onClick={() => setRulesModalOpen(false)} style={financeStyles.secondaryBtn}>
+                Cancel
+              </button>
+              <button type="submit" disabled={saving} style={financeStyles.primaryBtn}>
+                {saving ? "Saving..." : "Save Rules"}
+              </button>
+            </div>
+          </form>
+        </ModalShell>
+      )}
 
       {configModal && (
         <ModalShell
@@ -360,7 +584,7 @@ export default function StaffSalary({
           <form onSubmit={handleSaveConfig}>
             <div style={financeStyles.formGrid2}>
               <div>
-                <label style={financeStyles.fieldLabel}>Monthly salary</label>
+                <label style={financeStyles.fieldLabel}>Base Monthly Salary (₹)</label>
                 <input
                   type="number"
                   min="1"
@@ -386,6 +610,26 @@ export default function StaffSalary({
                 </select>
               </div>
             </div>
+
+            {configPreview && configPreview.baseSalary > 0 && (
+              <div style={styles.calcSummaryBox}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", color: "#475569" }}>
+                  <span>Base Salary</span>
+                  <strong>{formatINR(configPreview.baseSalary)}</strong>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", color: "#dc2626", marginTop: "4px" }}>
+                  <span>
+                    Deductions (Absent {configModal.attendanceSummary?.absent || 0}, Half {configModal.attendanceSummary?.halfDay || 0}, Unpaid Leave {configPreview.unpaidLeaveDays}, Late {configModal.attendanceSummary?.lateCount || 0})
+                  </span>
+                  <strong>-{formatINR(configPreview.totalDeduction)}</strong>
+                </div>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: "13.5px", color: "#0f172a", fontWeight: 800, marginTop: "6px", paddingTop: "6px", borderTop: "1px solid #e2e8f0" }}>
+                  <span>Net Payable Salary</span>
+                  <span>{formatINR(configPreview.netSalary)}</span>
+                </div>
+              </div>
+            )}
+
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "18px" }}>
               <button type="button" onClick={() => setConfigModal(null)} style={financeStyles.secondaryBtn}>
                 Cancel
@@ -498,7 +742,8 @@ export default function StaffSalary({
                       <StatusBadge status={totals.status} />
                     </div>
                     <div style={styles.historyMeta}>
-                      Salary {formatINR(totals.monthlySalary)} • Paid {formatINR(totals.amountPaid)} • Pending{" "}
+                      Base {formatINR(totals.baseSalary)} • Deduction {formatINR(totals.deductionAmount)} • Net{" "}
+                      {formatINR(totals.monthlySalary)} • Paid {formatINR(totals.amountPaid)} • Pending{" "}
                       {formatINR(totals.pendingAmount)}
                     </div>
                     {(record.payments || []).length > 0 ? (
@@ -547,6 +792,17 @@ const styles = {
     fontSize: "10.5px",
     color: "#94a3b8",
     fontWeight: 600,
+  },
+  attChip: {
+    padding: "2px 6px",
+    borderRadius: "6px",
+  },
+  calcSummaryBox: {
+    marginTop: "12px",
+    padding: "10px 12px",
+    borderRadius: "10px",
+    backgroundColor: "#f8fafc",
+    border: "1px solid #e2e8f0",
   },
   modalSub: {
     margin: "4px 0 0",

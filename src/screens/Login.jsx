@@ -240,7 +240,7 @@ export default function Login() {
           <p style={styles.subtitle}>
             {loginType === "owner"
               ? "Sign in to manage your shop, restaurant & inventory"
-              : "Staff portal: Finance Manager, Accountant, Cashier, Medical, Waiter & Kitchen"}
+              : "Staff portal: Finance Manager, Cashier / Shopkeeper, Waiter & Kitchen"}
           </p>
         </div>
 
@@ -327,14 +327,14 @@ export default function Login() {
           /* STAFF FORM */
           <form onSubmit={handleStaffLogin} style={styles.form}>
             <div style={styles.staffNotice}>
-              ℹ️ Finance Manager, Accountant, Cashier &amp; Store Staff: Enter your assigned Staff ID (e.g. <b>FIN-101</b>, <b>ACC-101</b>, <b>WTR-01</b>).
+              ℹ️ Finance Manager, Cashier / Shopkeeper &amp; Store Staff: Enter your assigned Staff ID (e.g. <b>FIN-101</b>, <b>CSH-101</b>, <b>WTR-01</b>).
             </div>
 
             <div style={styles.inputGroup}>
               <label style={styles.label}>Staff ID</label>
               <input
                 type="text"
-                placeholder="e.g. FIN-101 / ACC-101 / WTR-01"
+                placeholder="e.g. FIN-101 / CSH-101 / WTR-01"
                 value={staffId}
                 onChange={(e) => setStaffId(e.target.value)}
                 style={{ ...styles.input, textTransform: "uppercase", fontWeight: "700", letterSpacing: "1px" }}

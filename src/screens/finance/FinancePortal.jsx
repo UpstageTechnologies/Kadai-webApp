@@ -15,20 +15,26 @@ import {
 } from "../../utils/financeService";
 import { computeFinanceDashboard } from "../../utils/financeDashboardService";
 import { fetchAllShopTransactions, subscribeTerminals } from "../../utils/terminalService";
+import { subscribeWasteRecords } from "../../utils/wasteService";
 import FinanceDashboard from "./FinanceDashboard";
 import SalesOverview from "./SalesOverview";
 import StaffSalary from "./StaffSalary";
 import Expenses from "./Expenses";
+import StaffManagement from "../StaffManagement";
+import WasteManagement from "../WasteManagement";
 import { financeStyles } from "./financeStyles";
 
 const NAV_ITEMS = [
   { id: "overview", label: "Finance Dashboard", title: "Finance Dashboard" },
   { id: "sales", label: "Sales Overview", title: "Sales Overview" },
-  { id: "salary", label: "Staff Salary", title: "Staff Salary" },
+  { id: "profit_loss", label: "Profit & Loss", title: "Profit & Loss" },
+  { id: "waste", label: "Waste Loss", title: "Waste Loss" },
   { id: "expenses", label: "Expenses", title: "Expenses" },
+  { id: "attendance", label: "Staff Attendance", title: "Staff Attendance" },
+  { id: "salary", label: "Staff Salary", title: "Staff Salary" },
 ];
 
-export default function FinancePortal({ authSession, portalMode = "finance_manager" }) {
+export default function FinancePortal({ authSession }) {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const shopId = authSession?.uid || "";
@@ -59,7 +65,12 @@ export default function FinancePortal({ authSession, portalMode = "finance_manag
   const [terminalTxns, setTerminalTxns] = useState([]);
   const [expensesList, setExpensesList] = useState([]);
   const [salaryRecords, setSalaryRecords] = useState([]);
+  const [wasteRecords, setWasteRecords] = useState([]);
   const [staffList, setStaffList] = useState([]);
+  const isRestaurant =
+    String(storeProfile?.shopType || storeProfile?.shop_type || localStorage.getItem("shop_type") || "")
+      .trim()
+      .toLowerCase() === "restaurant";
 
   const showToast = useCallback((message, type = "success") => {
     setToast({ message, type });
@@ -156,6 +167,7 @@ export default function FinancePortal({ authSession, portalMode = "finance_manag
       ),
       subscribeFinanceCollection(db, shopId, "finance_expenses", setExpensesList),
       subscribeFinanceCollection(db, shopId, "finance_staff_salaries", setSalaryRecords),
+      subscribeWasteRecords(db, shopId, setWasteRecords, () => {}),
       subscribeTerminals(db, shopId, (list) => {
         setTerminals(list);
         fetchAllShopTransactions(db, shopId, list)
@@ -193,6 +205,7 @@ export default function FinancePortal({ authSession, portalMode = "finance_manag
         recipes,
         expensesList,
         salaryRecords,
+        wasteRecords,
         timeframe,
         startDate: customStartDate,
         endDate: customEndDate,
@@ -208,6 +221,7 @@ export default function FinancePortal({ authSession, portalMode = "finance_manag
       recipes,
       expensesList,
       salaryRecords,
+      wasteRecords,
       timeframe,
       customStartDate,
       customEndDate,
@@ -221,8 +235,6 @@ export default function FinancePortal({ authSession, portalMode = "finance_manag
     ? "ADMIN / OWNER"
     : normalizeRole(actorContext?.role) === ROLE_IDS.FINANCE_MANAGER
     ? "FINANCE MANAGER"
-    : portalMode === "accountant" || normalizeRole(actorContext?.role) === ROLE_IDS.ACCOUNTANT
-    ? "ACCOUNTANT"
     : String(actorContext?.role || "FINANCE").toUpperCase();
 
   return (
@@ -358,6 +370,7 @@ export default function FinancePortal({ authSession, portalMode = "finance_manag
             </div>
           </div>
 
+          {activeTab !== "attendance" && (
           <div style={styles.filterRow}>
             <select value={timeframe} onChange={(event) => setTimeframe(event.target.value)} style={financeStyles.select}>
               {TIMEFRAME_OPTIONS.map((option) => (
@@ -397,6 +410,7 @@ export default function FinancePortal({ authSession, portalMode = "finance_manag
               <option value="online_store">Online Shopping</option>
             </select>
           </div>
+          )}
         </header>
 
         {loadError && (
@@ -412,6 +426,25 @@ export default function FinancePortal({ authSession, portalMode = "finance_manag
             />
           )}
           {activeTab === "sales" && <SalesOverview analytics={analytics} />}
+          {activeTab === "profit_loss" && (
+            <WasteManagement
+              viewMode="profit_loss"
+              onNavigateTab={(tab) => handleSelectTab(tab)}
+              userProfile={{ name: actorContext?.actorName || "Finance Manager", storeName }}
+              isRestaurant={isRestaurant}
+              terminalsList={authorizedTerminals}
+            />
+          )}
+          {activeTab === "waste" && (
+            <WasteManagement
+              viewMode="waste"
+              onNavigateTab={(tab) => handleSelectTab(tab)}
+              userProfile={{ name: actorContext?.actorName || "Finance Manager", storeName }}
+              isRestaurant={isRestaurant}
+              terminalsList={authorizedTerminals}
+            />
+          )}
+          {activeTab === "attendance" && <StaffManagement attendanceOnly={true} />}
           {activeTab === "salary" && (
             <StaffSalary
               db={db}

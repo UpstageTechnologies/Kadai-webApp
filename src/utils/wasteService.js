@@ -330,6 +330,10 @@ export async function logWasteRecord({
       reason: reason.trim(),
       notes: notes ? notes.trim() : "",
       reportedBy: reportedBy || "Store Owner",
+      reportedById:
+        typeof localStorage !== "undefined" && localStorage.getItem("is_staff") === "true"
+          ? localStorage.getItem("staff_id") || "STAFF"
+          : "OWNER",
       shopMode: shopMode === "global" ? "global" : "local",
       inventoryReduced: itemSnap.exists(),
       terminalId: resolvedTerminalId || null,

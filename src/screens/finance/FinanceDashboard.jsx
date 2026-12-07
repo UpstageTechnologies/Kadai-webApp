@@ -149,12 +149,19 @@ export default function FinanceDashboard({ analytics, loading = false, onNavigat
           footer={`${k.employeeCount} employees • ${formatINR(k.salaryPending)} pending`}
         />
         <KpiCard
+          label="Waste Loss"
+          value={formatINR(k.wasteLoss || 0)}
+          accent="#ef4444"
+          tone={(k.wasteLoss || 0) > 0 ? "loss" : "default"}
+          footer={`${k.wasteCount || 0} waste / spoilage entries`}
+        />
+        <KpiCard
           label={k.netProfit >= 0 ? "Net Profit" : "Net Loss"}
           value={formatINR(k.netProfit)}
           accent={k.netProfit >= 0 ? "#10b981" : "#dc2626"}
           change={k.changes.netProfit}
           tone={k.netProfit >= 0 ? "profit" : "loss"}
-          footer={`${Number(k.netMargin || 0).toFixed(1)}% net margin`}
+          footer={`${Number(k.netMargin || 0).toFixed(1)}% net margin (after expenses & waste)`}
         />
       </div>
 

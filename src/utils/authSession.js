@@ -8,7 +8,6 @@ export const ROLE_IDS = {
   MASTER: "master",
   ADMIN: "admin",
   FINANCE_MANAGER: "finance_manager",
-  ACCOUNTANT: "accountant",
   CASHIER: "cashier",
   EMPLOYEE: "employee",
   WAITER: "waiter",
@@ -54,27 +53,9 @@ export const DEFAULT_ROLE_PERMISSIONS = {
     manage_cash_bank: true,
     reconcile_cash: true,
     manage_budgets: true,
-    approve_budgets: false,
+    approve_budgets: true,
     manage_reports: true,
     view_audit_logs: true,
-  },
-  accountant: {
-    view_dashboard: true,
-    view_all_terminals: true,
-    manage_income: true,
-    delete_income: false,
-    submit_expense: true,
-    approve_expense: false,
-    record_expense_payment: true,
-    manage_purchases_suppliers: true,
-    approve_supplier_payment: false,
-    manage_receivables: true,
-    manage_cash_bank: true,
-    reconcile_cash: true,
-    manage_budgets: false,
-    approve_budgets: false,
-    manage_reports: true,
-    view_audit_logs: false,
   },
   cashier: {
     view_dashboard: false,
@@ -97,10 +78,11 @@ export const DEFAULT_ROLE_PERMISSIONS = {
 };
 
 export function normalizeRole(rawRole) {
-  const r = String(rawRole || "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  const r = String(rawRole || "").trim().toLowerCase().replace(/[\s/\\-]+/g, "_");
   if (r === "wardincharge") return ROLE_IDS.WARD_INCHARGE;
   if (r === "labtechnician") return ROLE_IDS.LAB_TECHNICIAN;
   if (r === "financemanager" || r === "finance") return ROLE_IDS.FINANCE_MANAGER;
+  if (r === "shopkeeper" || r === "cashier_shopkeeper" || r === "cashier__shopkeeper") return ROLE_IDS.CASHIER;
   return r || ROLE_IDS.EMPLOYEE;
 }
 
@@ -108,7 +90,7 @@ export function getHomeRouteForRole(rawRole, isStaffFlag = true) {
   if (!isStaffFlag) return "/dashboard";
   const role = normalizeRole(rawRole);
   if (role === ROLE_IDS.FINANCE_MANAGER) return "/finance";
-  if (role === ROLE_IDS.ACCOUNTANT) return "/accountant";
+  if (role === ROLE_IDS.CASHIER) return "/billing";
   if (role === ROLE_IDS.WAITER) return "/waiter";
   if (role === ROLE_IDS.KITCHEN) return "/kitchen";
   if (role === ROLE_IDS.PHARMACIST) return "/pharmacist";
@@ -134,7 +116,7 @@ export function isStaffAccountActiveAndApproved(staffDoc) {
   const active = staffDoc.status !== "inactive" && staffDoc.isActive !== false;
   if (!active) return false;
   const role = normalizeRole(staffDoc.role);
-  if (role === ROLE_IDS.FINANCE_MANAGER || role === ROLE_IDS.ACCOUNTANT) {
+  if (role === ROLE_IDS.FINANCE_MANAGER) {
     const approval = String(staffDoc.approvalStatus || "approved").toLowerCase();
     return approval === "approved";
   }
@@ -147,7 +129,7 @@ export function hasFinancePermission(sessionContext, permissionKey) {
   if (!sessionContext.isActiveAndApproved) return false;
   const role = normalizeRole(sessionContext.role);
   if (role === ROLE_IDS.OWNER || role === ROLE_IDS.MASTER || role === ROLE_IDS.ADMIN) return true;
-  if (role !== ROLE_IDS.FINANCE_MANAGER && role !== ROLE_IDS.ACCOUNTANT) return false;
+  if (role !== ROLE_IDS.FINANCE_MANAGER) return false;
   return Boolean(sessionContext.permissions?.[permissionKey]);
 }
 
@@ -162,9 +144,6 @@ export function canApproveExpenseRecord(sessionContext, expenseRecord) {
   }
   const requesterId = String(expenseRecord.requestedById || expenseRecord.createdById || "").trim();
   const actorId = String(sessionContext.actorId || "").trim();
-  if (requesterId && actorId && requesterId === actorId && normalizeRole(sessionContext.role) === ROLE_IDS.ACCOUNTANT) {
-    return { allowed: false, reason: "Accountants cannot approve their own expense requests." };
-  }
   if (requesterId && actorId && requesterId === actorId && normalizeRole(sessionContext.role) === ROLE_IDS.FINANCE_MANAGER) {
     return { allowed: false, reason: "You cannot approve your own submitted expense request. Admin/Owner approval is required." };
   }

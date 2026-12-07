@@ -124,12 +124,12 @@ service cloud.firestore {
 
       /* Local & Global Orders */
       match /local_orders/{orderId} {
-        allow create, update: if request.auth != null;
+        allow create, update: if request.auth != null || notOtherShopOwner(userId);
         allow read: if true;
         allow delete: if false;
       }
       match /global_orders/{orderId} {
-        allow create, update: if request.auth != null;
+        allow create, update: if request.auth != null || notOtherShopOwner(userId);
         allow read: if true;
         allow delete: if false;
       }
@@ -456,7 +456,7 @@ service cloud.firestore {
         allow read: if notOtherShopOwner(userId);
         allow create: if notOtherShopOwner(userId) &&
           request.resource.data.shopId == userId &&
-          request.resource.data.monthlySalary > 0 &&
+          request.resource.data.monthlySalary >= 0 &&
           (
             isShopOwnerOrMaster(userId) ||
             isApprovedFinanceStaff(userId, request.resource.data.get("createdById", ""))
@@ -468,6 +468,49 @@ service cloud.firestore {
             isApprovedFinanceStaff(userId, request.resource.data.get("updatedById", ""))
           );
         allow delete: if false;
+      }
+
+      match /staff_attendance/{dateId} {
+        allow read: if notOtherShopOwner(userId);
+        allow write: if notOtherShopOwner(userId) &&
+          (
+            isShopOwnerOrMaster(userId) ||
+            isFinanceManagerStaff(userId, request.resource.data.get("updatedById", ""))
+          );
+      }
+
+      match /finance_settings/{settingId} {
+        allow read: if notOtherShopOwner(userId);
+        allow write: if notOtherShopOwner(userId) &&
+          (
+            isShopOwnerOrMaster(userId) ||
+            isFinanceManagerStaff(userId, request.resource.data.get("updatedById", ""))
+          );
+      }
+
+      match /waste_records/{wasteId} {
+        allow read: if notOtherShopOwner(userId);
+        allow create, update: if notOtherShopOwner(userId) &&
+          (
+            isShopOwnerOrMaster(userId) ||
+            isFinanceManagerStaff(userId, request.resource.data.get("reportedById", ""))
+          );
+        allow delete: if isShopOwnerOrMaster(userId);
+      }
+
+      match /expired_products/{expiredId} {
+        allow read: if notOtherShopOwner(userId);
+        allow create, update: if notOtherShopOwner(userId) &&
+          (
+            isShopOwnerOrMaster(userId) ||
+            isFinanceManagerStaff(userId, request.resource.data.get("reportedById", ""))
+          );
+        allow delete: if isShopOwnerOrMaster(userId);
+      }
+
+      match /raw_materials/{matId} {
+        allow read: if notOtherShopOwner(userId);
+        allow write: if notOtherShopOwner(userId);
       }
 
       match /finance_bank_accounts/{accountId} {

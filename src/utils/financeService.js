@@ -1582,7 +1582,7 @@ export async function reviewExpenseRequest(db, shopId, expenseId, decision, note
       ? `✅ Expense Approved: ₹${Number(exp.amount || 0).toLocaleString("en-IN")}`
       : `❌ Expense Rejected: ₹${Number(exp.amount || 0).toLocaleString("en-IN")}`,
     body: `${exp.category} (${exp.referenceNumber}) ${isApprove ? "approved — ready for payment recording" : `rejected: ${note || ""}`}`,
-    targetRoles: ["accountant", "owner"],
+    targetRoles: ["finance_manager", "owner"],
     targetTab: "expenses",
     entityType: "expense",
     entityId: expenseId,
@@ -1609,8 +1609,8 @@ export async function recordExpensePayment(db, shopId, expenseId, paymentDetails
   history.push({
     action: "paid",
     actorId: actorContext?.actorId || "OWNER",
-    actorName: actorContext?.actorName || "Accountant",
-    actorRole: actorContext?.role || ROLE_IDS.ACCOUNTANT,
+    actorName: actorContext?.actorName || "Finance Manager",
+    actorRole: actorContext?.role || ROLE_IDS.FINANCE_MANAGER,
     timestampMs: nowMs,
     note: `Paid via ${payMethod}${paymentDetails.paymentReference ? ` (Ref: ${paymentDetails.paymentReference})` : ""}`,
   });
@@ -1826,7 +1826,7 @@ export async function approveAndExecuteSupplierPayment(db, shopId, paymentId, de
     type: "supplier_payment_decision",
     title: decision === "reject" ? "❌ Supplier Payment Rejected" : "✅ Supplier Payment Approved & Recorded",
     body: `Payment ${paymentId.slice(-6).toUpperCase()} was ${decision === "reject" ? "rejected" : "approved"} by ${actorContext?.actorName}`,
-    targetRoles: ["accountant", "owner"],
+    targetRoles: ["finance_manager", "owner"],
     targetTab: "purchases",
     entityType: "supplier_payment",
     entityId: paymentId,

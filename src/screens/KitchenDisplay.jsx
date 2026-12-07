@@ -3,6 +3,7 @@ import { collection, onSnapshot, doc, updateDoc, serverTimestamp } from "firebas
 import { db, auth } from "../utils/firebase";
 import { getOrderClassification } from "../utils/restaurantOrderService";
 import { deductRecipeStock } from "../utils/recipeStockService";
+import { performFullLogout } from "../utils/authSession";
 
 const getElapsedTime = (createdAtMs, timestamp) => {
   let date;
@@ -263,11 +264,7 @@ export default function KitchenDisplay() {
 
   const handleLogout = () => {
     if (window.confirm("Exit Kitchen Display Portal?")) {
-      localStorage.removeItem("staff_id");
-      localStorage.removeItem("staff_name");
-      localStorage.removeItem("staff_role");
-      localStorage.removeItem("is_staff");
-      window.location.href = "/login";
+      performFullLogout();
     }
   };
 

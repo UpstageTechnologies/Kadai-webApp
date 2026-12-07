@@ -1,4 +1,4 @@
-import { doc, runTransaction, serverTimestamp } from "firebase/firestore";
+import { doc, runTransaction, serverTimestamp, setDoc } from "firebase/firestore";
 import {
   SALARY_STATUS,
   getSalaryMonthKey,
@@ -10,6 +10,12 @@ import {
   round2,
   subMoney,
 } from "./financeService";
+import {
+  DEFAULT_PAYROLL_RULES,
+  calculateSalaryWithDeductions,
+  normalizePayrollRules,
+  summarizeStaffMonthlyAttendance,
+} from "./attendanceUtils";
 
 export function getSalaryDocId(staffId, salaryMonth) {
   const safeStaffId = String(staffId || "staff").replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -20,13 +26,15 @@ export function getSalaryDocId(staffId, salaryMonth) {
 export function deriveSalaryStatus(monthlySalary, amountPaid) {
   const salary = round2(monthlySalary || 0);
   const paid = round2(amountPaid || 0);
-  if (salary > 0 && paid >= salary - 0.01) return SALARY_STATUS.PAID;
+  if (salary >= 0 && paid >= salary - 0.01 && (salary > 0 || paid > 0)) return SALARY_STATUS.PAID;
   if (paid > 0) return SALARY_STATUS.PARTIALLY_PAID;
   return SALARY_STATUS.PENDING;
 }
 
 export function getSalaryRecordTotals(record) {
-  const monthlySalary = round2(record?.monthlySalary || 0);
+  const baseSalary = round2(record?.baseSalary ?? record?.monthlySalary ?? 0);
+  const deductionAmount = round2(record?.deductionAmount || 0);
+  const monthlySalary = round2(record?.monthlySalary ?? Math.max(0, subMoney(baseSalary, deductionAmount)));
   const amountPaid = round2(
     record?.amountPaid ??
       (Array.isArray(record?.payments)
@@ -34,6 +42,8 @@ export function getSalaryRecordTotals(record) {
         : 0)
   );
   return {
+    baseSalary,
+    deductionAmount,
     monthlySalary,
     amountPaid,
     pendingAmount: round2(Math.max(0, subMoney(monthlySalary, amountPaid))),
@@ -41,9 +51,31 @@ export function getSalaryRecordTotals(record) {
   };
 }
 
+export async function savePayrollRules(db, shopId, rules, actorContext) {
+  const normalized = normalizePayrollRules(rules);
+  await setDoc(
+    doc(db, "users", shopId, "finance_settings", "payroll_rules"),
+    {
+      ...normalized,
+      shopId,
+      updatedById: actorContext?.actorId || "OWNER",
+      updatedByName: actorContext?.actorName || "Store Owner",
+      updatedAtMs: Date.now(),
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+  return normalized;
+}
+
 export async function saveStaffSalaryConfig(db, shopId, payload, actorContext) {
-  const monthlySalary = round2(payload.monthlySalary);
-  if (monthlySalary <= 0) throw new Error("Monthly salary must be greater than zero.");
+  const baseSalary = round2(payload.baseSalary ?? payload.monthlySalary);
+  if (baseSalary <= 0) throw new Error("Base monthly salary must be greater than zero.");
+
+  const deductionAmount = round2(Math.max(0, payload.deductionAmount || 0));
+  const netSalary = round2(
+    payload.netSalary !== undefined ? Math.max(0, payload.netSalary) : Math.max(0, baseSalary - deductionAmount)
+  );
 
   const salaryMonth = String(payload.salaryMonth || getSalaryMonthKey());
   const salaryId = getSalaryDocId(payload.staffId, salaryMonth);
@@ -55,8 +87,8 @@ export async function saveStaffSalaryConfig(db, shopId, payload, actorContext) {
     const existing = snap.exists() ? snap.data() : {};
     const payments = Array.isArray(existing.payments) ? existing.payments : [];
     const amountPaid = payments.reduce((sum, payment) => addMoney(sum, payment.amount || 0), 0);
-    if (monthlySalary < amountPaid) {
-      throw new Error("Monthly salary cannot be lower than the amount already paid.");
+    if (netSalary < amountPaid) {
+      throw new Error("Net payable salary cannot be lower than the amount already paid.");
     }
 
     transaction.set(
@@ -67,9 +99,13 @@ export async function saveStaffSalaryConfig(db, shopId, payload, actorContext) {
         staffName: String(payload.staffName || ""),
         role: String(payload.role || ""),
         salaryMonth,
-        monthlySalary,
+        baseSalary,
+        deductionAmount,
+        deductionBreakdown: payload.deductionBreakdown || null,
+        attendanceSummary: payload.attendanceSummary || null,
+        monthlySalary: netSalary,
         amountPaid,
-        status: deriveSalaryStatus(monthlySalary, amountPaid),
+        status: deriveSalaryStatus(netSalary, amountPaid),
         terminalId: payload.terminalId || existing.terminalId || "legacy_counter",
         terminalName: payload.terminalName || existing.terminalName || "Main Counter",
         payments,
@@ -99,13 +135,16 @@ export async function recordStaffSalaryPayment(db, shopId, salaryId, payload, ac
     const snap = await transaction.get(ref);
     if (!snap.exists()) throw new Error("Salary record not found. Configure salary first.");
     const record = snap.data();
-    const monthlySalary = round2(record.monthlySalary || 0);
     const existingPayments = Array.isArray(record.payments) ? record.payments : [];
     const alreadyPaid = existingPayments.reduce(
       (sum, payment) => addMoney(sum, payment.amount || 0),
       0
     );
-    const remaining = round2(subMoney(monthlySalary, alreadyPaid));
+    const effectiveNet =
+      payload.effectiveNetSalary !== undefined
+        ? round2(Math.max(alreadyPaid, Number(payload.effectiveNetSalary) || 0))
+        : round2(record.monthlySalary || 0);
+    const remaining = round2(subMoney(effectiveNet, alreadyPaid));
     if (remaining <= 0.01) throw new Error("This salary is already fully paid.");
     if (amount > remaining + 0.01) {
       throw new Error(`Payment exceeds the pending salary of ₹${remaining.toLocaleString("en-IN")}.`);
@@ -131,9 +170,13 @@ export async function recordStaffSalaryPayment(db, shopId, salaryId, payload, ac
       ref,
       {
         ...record,
+        monthlySalary: effectiveNet,
+        ...(payload.deductionAmount !== undefined ? { deductionAmount: round2(payload.deductionAmount) } : {}),
+        ...(payload.deductionBreakdown ? { deductionBreakdown: payload.deductionBreakdown } : {}),
+        ...(payload.attendanceSummary ? { attendanceSummary: payload.attendanceSummary } : {}),
         payments: [...existingPayments, payment],
         amountPaid: nextPaid,
-        status: deriveSalaryStatus(monthlySalary, nextPaid),
+        status: deriveSalaryStatus(effectiveNet, nextPaid),
         updatedById: actorContext?.actorId || "OWNER",
         updatedByName: actorContext?.actorName || "Store Owner",
         updatedAtMs: nowMs,
@@ -144,7 +187,13 @@ export async function recordStaffSalaryPayment(db, shopId, salaryId, payload, ac
   });
 }
 
-export function buildSalaryRows(staffList = [], salaryRecords = [], salaryMonth = "") {
+export function buildSalaryRows(
+  staffList = [],
+  salaryRecords = [],
+  salaryMonth = "",
+  attendanceDocs = [],
+  payrollRules = DEFAULT_PAYROLL_RULES
+) {
   const month = salaryMonth || getSalaryMonthKey();
   const recordsByStaff = new Map();
   for (const record of salaryRecords) {
@@ -157,21 +206,54 @@ export function buildSalaryRows(staffList = [], salaryRecords = [], salaryMonth 
     .map((staff) => {
       const staffId = String(staff.staffId || staff.id || "");
       const record = recordsByStaff.get(staffId);
-      const totals = record
-        ? getSalaryRecordTotals(record)
-        : {
-            monthlySalary: round2(staff.monthlySalary || staff.salary || 0),
-            amountPaid: 0,
-            pendingAmount: round2(staff.monthlySalary || staff.salary || 0),
-            status: SALARY_STATUS.PENDING,
-          };
+      const baseSalary = round2(record?.baseSalary ?? record?.monthlySalary ?? staff.monthlySalary ?? staff.salary ?? 0);
+
+      const attendanceSummary = summarizeStaffMonthlyAttendance(
+        attendanceDocs,
+        staffId,
+        payrollRules,
+        month
+      );
+      const calc = calculateSalaryWithDeductions({
+        baseSalary,
+        attendanceSummary,
+        rules: payrollRules,
+      });
+
+      const amountPaid = record
+        ? round2(
+            record.amountPaid ??
+              (Array.isArray(record.payments)
+                ? record.payments.reduce((sum, p) => addMoney(sum, p.amount || 0), 0)
+                : 0)
+          )
+        : 0;
+
+      const netSalary = baseSalary > 0 ? calc.netSalary : 0;
+      const pendingAmount = round2(Math.max(0, subMoney(netSalary, amountPaid)));
+      const status =
+        baseSalary <= 0
+          ? SALARY_STATUS.PENDING
+          : amountPaid >= netSalary - 0.01 && netSalary > 0
+          ? SALARY_STATUS.PAID
+          : amountPaid > 0
+          ? SALARY_STATUS.PARTIALLY_PAID
+          : SALARY_STATUS.PENDING;
+
       return {
         ...staff,
         staffId,
         salaryRecordId: record?.id || getSalaryDocId(staffId, month),
         hasConfig: Boolean(record),
         salaryMonth: month,
-        ...totals,
+        baseSalary,
+        deductionAmount: calc.totalDeduction,
+        deductionBreakdown: calc,
+        attendanceSummary,
+        monthlySalary: netSalary,
+        amountPaid,
+        pendingAmount,
+        status,
       };
     })
     .sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));

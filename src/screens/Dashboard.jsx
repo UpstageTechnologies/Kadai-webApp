@@ -20,6 +20,7 @@ import ShiftHandover from "./ShiftHandover";
 import DashboardOverview from "./DashboardOverview";
 import { HANDOVER_STATUSES, subscribeShiftHandovers } from "../utils/counterShiftService";
 import { PosProductGrid } from "../components/PosProductCatalog";
+import PosTerminalBar from "../components/PosTerminalBar";
 import RoomManagement from "./medical/RoomManagement";
 import LabManagement from "./medical/LabManagement";
 import CustomerManagement from "./CustomerManagement";
@@ -93,6 +94,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
   const staffName = localStorage.getItem("staff_name") || "Staff Member";
   const staffId = localStorage.getItem("staff_id") || "";
   const isPharmacist = pharmacistMode || (isStaff && staffRole === "pharmacist");
+  const isCashier = isStaff && (staffRole === "cashier" || staffRole === "shopkeeper" || staffRole === "cashier_shopkeeper");
   const isWardIncharge = isStaff && (staffRole === "ward_incharge" || staffRole === "ward-incharge" || staffRole === "wardincharge");
   const isLabTechnician = isStaff && (staffRole === "lab_technician" || staffRole === "lab-technician" || staffRole === "labtechnician");
 
@@ -104,10 +106,12 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
       setActiveTab("lab");
     } else if (isPharmacist && activeTab !== "sales" && activeTab !== "inventory" && activeTab !== "shift_handover") {
       setActiveTab("sales");
+    } else if (isCashier && activeTab !== "sales" && activeTab !== "orders" && activeTab !== "sales_summary") {
+      setActiveTab("sales");
     } else if (isStaff && (activeTab === "terminals" || activeTab === "counters" || activeTab === "profit_loss" || activeTab === "waste")) {
       setActiveTab("sales");
     }
-  }, [isWardIncharge, isLabTechnician, isPharmacist, isStaff, activeTab]);
+  }, [isWardIncharge, isLabTechnician, isPharmacist, isCashier, isStaff, activeTab]);
 
   // Shop Mode: Local vs Global
   const [appMode, setAppMode] = useState(() => localStorage.getItem("app_mode") || "local");
@@ -805,14 +809,17 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
             const o = { id: change.doc.id, ...change.doc.data() };
             const classification = getOrderClassification(o);
 
-            // Waiter marked table order completed & sent to counter
-            if (classification.isTable && o.status === "served" && !notifiedServedOrdersRef.current.has(o.id)) {
+            // Waiter finished order & sent bill to cashier/counter
+            if (o.status === "served" && !o.isPaid && !o.billNo && !notifiedServedOrdersRef.current.has(o.id)) {
               notifiedServedOrdersRef.current.add(o.id);
               playNotificationSound("orderServed");
+              const label = classification.isParcel
+                ? `Parcel (${classification.customerName})`
+                : classification.tableNo || "Order";
               setCounterToast({
                 id: o.id,
                 isPaid: false,
-                message: `Table ${classification.tableNo} – Order Completed. Bill is Ready at Counter.`,
+                message: `${label} – Order Finished. Bill sent to Cashier.`,
                 order: o,
               });
             }
@@ -3538,7 +3545,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
       <header style={styles.navbar}>
         {/* Left Area: Sidebar Menu Button + Brand & Shop Mode */}
         <div style={styles.navLeftGroup}>
-          {!isPharmacist && (
+          {!isPharmacist && !isCashier && (
             <button
               type="button"
               onClick={() => setHamburgerOpen(true)}
@@ -3555,9 +3562,9 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
           )}
           <div 
             ref={shopModeBtnRef}
-            onClick={toggleShopModeDropdown}
-            style={{ ...styles.logoArea, cursor: "pointer", userSelect: "none" }}
-            title="Click to switch between Local and Global Shop Mode"
+            onClick={isCashier ? undefined : toggleShopModeDropdown}
+            style={{ ...styles.logoArea, cursor: isCashier ? "default" : "pointer", userSelect: "none" }}
+            title={isCashier ? userProfile.storeName : "Click to switch between Local and Global Shop Mode"}
           >
             <div style={{
               width: "38px",
@@ -3578,7 +3585,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
             <div style={{ display: "flex", flexDirection: "column" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                 <h2 style={styles.sidebarBrand}>{userProfile.storeName}</h2>
-                <span style={{ fontSize: "10px", color: "#64748b" }}>▼</span>
+                {!isCashier && <span style={{ fontSize: "10px", color: "#64748b" }}>▼</span>}
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: "6px", marginTop: "2px" }}>
                 <span style={{
@@ -3593,6 +3600,20 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                 }}>
                   {isRestaurant ? "RESTAURANT" : isGlobalMode ? "GLOBAL SHOP" : "LOCAL SHOP"}
                 </span>
+                {isCashier ? (
+                  <span style={{
+                    backgroundColor: "#ede9fe",
+                    color: "#6d28d9",
+                    border: "1px solid #ddd6fe",
+                    fontSize: "9.5px",
+                    fontWeight: "800",
+                    padding: "1.5px 7px",
+                    borderRadius: "10px",
+                    letterSpacing: "0.4px",
+                  }}>
+                    CASHIER / SHOPKEEPER
+                  </span>
+                ) : (
                 <span 
                   onClick={(e) => {
                     e.stopPropagation();
@@ -3617,6 +3638,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                   👑 {userSubscription.plan.toUpperCase()}
                   {userSubscription.isExpired && " (EXPIRED)"}
                 </span>
+                )}
               </div>
             </div>
           </div>
@@ -3624,6 +3646,47 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
 
         {/* Center Area: Main Navigation Bar Options (moved from hamburger menu) */}
         <nav style={styles.navLinksGroup}>
+          {isCashier ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setActiveTab("sales")}
+                style={{
+                  ...styles.navTabBtn,
+                  ...(activeTab === "sales" ? styles.navTabBtnActive : {})
+                }}
+              >
+                <span style={{ fontSize: "14px" }}>🧾</span>
+                <span>Billing</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => { setOrdersMainView("online"); setActiveTab("orders"); }}
+                style={{
+                  ...styles.navTabBtn,
+                  ...(activeTab === "orders" ? styles.navTabBtnActive : {})
+                }}
+              >
+                <span style={{ fontSize: "14px" }}>🌐</span>
+                <span>Online Orders</span>
+                {newOnlineOrdersCount > 0 ? (
+                  <span style={styles.navBadgeRed}>{newOnlineOrdersCount}</span>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab("sales_summary")}
+                style={{
+                  ...styles.navTabBtn,
+                  ...(activeTab === "sales_summary" ? styles.navTabBtnActive : {})
+                }}
+              >
+                <span style={{ fontSize: "14px" }}>📊</span>
+                <span>Sales</span>
+              </button>
+            </>
+          ) : (
+            <>
           {!isPharmacist && (
             <button
               type="button"
@@ -3781,15 +3844,17 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
               )}
             </button>
           )}
+            </>
+          )}
         </nav>
 
         {/* Right Area: Held Orders, Owner Alerts & Profile */}
         <div style={styles.navRightGroup}>
-          {isPharmacist && (
+          {(isPharmacist || isCashier) && (
             <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
               <div style={{
-                backgroundColor: "#e0f2fe",
-                color: "#0369a1",
+                backgroundColor: isCashier ? "#ede9fe" : "#e0f2fe",
+                color: isCashier ? "#6d28d9" : "#0369a1",
                 padding: "6px 12px",
                 borderRadius: "8px",
                 fontSize: "12px",
@@ -3798,7 +3863,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
                 alignItems: "center",
                 gap: "6px"
               }}>
-                <span>💊 Pharmacist:</span>
+                <span>{isCashier ? "🧾 Cashier:" : "💊 Pharmacist:"}</span>
                 <span>{staffName}</span>
                 {staffId && <span style={{ opacity: 0.8 }}>({staffId})</span>}
               </div>
@@ -3823,7 +3888,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
           )}
 
           {/* Owner Notifications Bell */}
-          {!isPharmacist && (
+          {!isPharmacist && !isCashier && (
           <div style={{ position: "relative" }}>
             <button
               ref={ownerNotifBtnRef}
@@ -4093,7 +4158,7 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
           )}
 
           {/* Profile Trigger Button */}
-          {!isPharmacist && (
+          {!isPharmacist && !isCashier && (
             <button 
               ref={profileBtnRef}
               type="button"
@@ -4468,6 +4533,28 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
         {/* TAB 1: POS TERMINAL */}
         {activeTab === "sales" && (
           <>
+            {isCashier && terminalsList.length > 0 && (!activeTerminalObj || !resolvedActiveSession) && (
+              <div style={{ padding: "8px 16px 0", flexShrink: 0 }}>
+                <PosTerminalBar
+                  shopId={currentUid}
+                  storeName={userProfile.storeName}
+                  isStaff={isStaff}
+                  staffId={staffId}
+                  staffName={staffName}
+                  floors={floorsList}
+                  terminals={terminalsList}
+                  terminalsLoaded={terminalsLoaded}
+                  activeTerminal={activeTerminalObj}
+                  activeSession={resolvedActiveSession}
+                  onSelectTerminal={handleSelectActiveTerminal}
+                  onSessionOpened={(term, sess) => {
+                    handleSelectActiveTerminal(term);
+                    setActiveSessionDoc(sess);
+                  }}
+                  onSessionClosed={() => setActiveSessionDoc(null)}
+                />
+              </div>
+            )}
             <div style={{ ...styles.posLayout, flex: 1, minHeight: 0 }}>
             {/* LEFT SIDE: Current Bill / Cart Summary (Full Height) */}
             <div style={styles.posLeftPane}>
@@ -5888,10 +5975,96 @@ export default function Dashboard({ initialTab = "sales", pharmacistMode = false
             isGlobalMode={isGlobalMode}
             isRestaurant={isRestaurant}
             initialMainView={ordersMainView}
+            hideViewSwitcher={isCashier}
             onViewBillDetails={(bill) => {
               setSelectedOrderDetails(bill);
             }}
           />
+        )}
+
+        {/* CASHIER / SHOPKEEPER SALES VIEW (Sales Summary + Bill History Only) */}
+        {activeTab === "sales_summary" && isCashier && (
+          <div style={{ padding: "24px", maxWidth: "1280px", margin: "0 auto", width: "100%", boxSizing: "border-box" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", marginBottom: "18px" }}>
+              <div>
+                <h2 style={{ margin: 0, fontSize: "22px", fontWeight: "800", color: "#0f172a" }}>📊 Sales Overview</h2>
+                <p style={{ margin: "2px 0 0", fontSize: "13px", color: "#64748b" }}>
+                  View total sales, payment totals and past bills
+                </p>
+              </div>
+              <div style={{ display: "flex", gap: "6px", backgroundColor: "#f1f5f9", padding: "4px", borderRadius: "10px" }}>
+                {[
+                  { id: "today", label: "Today" },
+                  { id: "all", label: "All Time" },
+                ].map((tf) => (
+                  <button
+                    key={tf.id}
+                    type="button"
+                    onClick={() => setStatsTimeframe(tf.id)}
+                    style={{
+                      padding: "7px 14px",
+                      borderRadius: "8px",
+                      border: "none",
+                      fontSize: "12.5px",
+                      fontWeight: "700",
+                      cursor: "pointer",
+                      backgroundColor: statsTimeframe === tf.id ? "#0f172a" : "transparent",
+                      color: statsTimeframe === tf.id ? "#ffffff" : "#475569",
+                    }}
+                  >
+                    {tf.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))", gap: "14px", marginBottom: "22px" }}>
+              <div style={{ backgroundColor: "#ffffff", borderRadius: "14px", padding: "16px 18px", border: "1px solid #e2e8f0", borderTop: "3px solid #10b981" }}>
+                <div style={{ fontSize: "11.5px", fontWeight: "700", color: "#64748b", textTransform: "uppercase" }}>Total Sales</div>
+                <div style={{ fontSize: "24px", fontWeight: "900", color: "#047857", marginTop: "6px" }}>{statTotalSalesText}</div>
+              </div>
+              <div style={{ backgroundColor: "#ffffff", borderRadius: "14px", padding: "16px 18px", border: "1px solid #e2e8f0", borderTop: "3px solid #3b82f6" }}>
+                <div style={{ fontSize: "11.5px", fontWeight: "700", color: "#64748b", textTransform: "uppercase" }}>Total Bills</div>
+                <div style={{ fontSize: "24px", fontWeight: "900", color: "#0f172a", marginTop: "6px" }}>{statOrdersText}</div>
+              </div>
+              <div style={{ backgroundColor: "#ffffff", borderRadius: "14px", padding: "16px 18px", border: "1px solid #e2e8f0", borderTop: "3px solid #8b5cf6" }}>
+                <div style={{ fontSize: "11.5px", fontWeight: "700", color: "#64748b", textTransform: "uppercase" }}>Avg. Bill Value</div>
+                <div style={{ fontSize: "24px", fontWeight: "900", color: "#0f172a", marginTop: "6px" }}>{statAvgOrderText}</div>
+              </div>
+              <div style={{ backgroundColor: "#ffffff", borderRadius: "14px", padding: "16px 18px", border: "1px solid #e2e8f0", borderTop: "3px solid #f59e0b" }}>
+                <div style={{ fontSize: "11.5px", fontWeight: "700", color: "#64748b", textTransform: "uppercase" }}>Payment Split</div>
+                <div style={{ fontSize: "12.5px", fontWeight: "700", color: "#334155", marginTop: "8px", lineHeight: 1.5 }}>
+                  Cash: ₹{Number(dashboardMetrics?.sales?.cash || 0).toLocaleString("en-IN")}<br />
+                  UPI: ₹{Number(dashboardMetrics?.sales?.upi || 0).toLocaleString("en-IN")} • Card: ₹{Number(dashboardMetrics?.sales?.other || 0).toLocaleString("en-IN")}
+                </div>
+              </div>
+            </div>
+
+            <OnlineOrders
+              key="cashier-sales-history"
+              db={db}
+              uid={auth.currentUser?.uid || localStorage.getItem("uid") || ""}
+              onlineOrders={onlineOrdersList}
+              salesOrders={ordersList}
+              deliveryStaffList={deliveryStaffList}
+              doorDeliveryEnabled={doorDeliveryEnabled}
+              setDoorDeliveryEnabled={setDoorDeliveryEnabled}
+              shopProfile={{
+                name: userProfile.shopName || userProfile.name || userProfile.storeName || "My Store",
+                address: userProfile.address || "",
+                phone: userProfile.phone || userProfile.mobile || "",
+              }}
+              isGlobalMode={isGlobalMode}
+              isRestaurant={isRestaurant}
+              initialMainView="history"
+              hideViewSwitcher={true}
+              hideDeliveryBanner={true}
+              hideHeader={true}
+              onViewBillDetails={(bill) => {
+                setSelectedOrderDetails(bill);
+              }}
+            />
+          </div>
         )}
       </div>
 

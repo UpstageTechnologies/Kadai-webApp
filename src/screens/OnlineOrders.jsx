@@ -34,6 +34,9 @@ export default function OnlineOrders({
   isGlobalMode = false,
   isRestaurant = false,
   initialMainView = "online",
+  hideViewSwitcher = false,
+  hideDeliveryBanner = false,
+  hideHeader = false,
   onViewBillDetails,
 }) {
   const uid = String(
@@ -318,6 +321,7 @@ export default function OnlineOrders({
       )}
 
       {/* Main Screen Header */}
+      {!hideHeader && (
       <div style={styles.header}>
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
@@ -336,6 +340,7 @@ export default function OnlineOrders({
         </div>
 
         {/* Quick action buttons */}
+        {!hideViewSwitcher && (
         <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
           <button
             type="button"
@@ -347,9 +352,12 @@ export default function OnlineOrders({
             <span>+ Simulate Test Order</span>
           </button>
         </div>
+        )}
       </div>
+      )}
 
       {/* Door Delivery Mode Toggle Banner */}
+      {!hideDeliveryBanner && (
       <div style={{
         ...styles.deliveryBanner,
         backgroundColor: doorDeliveryEnabled ? "#ecfdf5" : "#fffbeb",
@@ -389,9 +397,11 @@ export default function OnlineOrders({
           {doorDeliveryEnabled ? "Turn Delivery OFF" : "Turn Delivery ON"}
         </button>
       </div>
+      )}
 
       {/* View Switcher: Live Online Orders vs Bill History */}
       <div style={styles.viewTabsRow}>
+        {!hideViewSwitcher ? (
         <div style={{ display: "flex", gap: "6px" }}>
           <button
             type="button"
@@ -422,6 +432,7 @@ export default function OnlineOrders({
             <span>🧾 Sales & Bill History ({salesOrders.length})</span>
           </button>
         </div>
+        ) : <div />}
 
         {/* Mode filter pills */}
         <div style={{ display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" }}>

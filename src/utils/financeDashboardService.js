@@ -12,7 +12,7 @@ import {
   subMoney,
   toIsoDateString,
   toMillis,
-} from "./financeService";
+} from "./financeService.js";
 
 export const SIMPLE_EXPENSE_CATEGORIES = [
   "Rent",
@@ -465,6 +465,28 @@ function buildTerminalBreakdown(salesPeriod, expensePeriod) {
     .sort((a, b) => b.revenue - a.revenue);
 }
 
+function calculateWastePeriod({
+  wasteRecords = [],
+  bounds,
+  terminalFilter,
+  sessionContext,
+}) {
+  let totalWasteLoss = 0;
+  let count = 0;
+  for (const w of wasteRecords) {
+    if (!w) continue;
+    if (!matchesTerminal(w.terminalId, terminalFilter, sessionContext)) continue;
+    const ms = toMillis(w.createdAt || w.createdAtMs || w.expirationDate);
+    if (!ms || ms < bounds.startMs || ms > bounds.endMs) continue;
+    const loss = round2(w.totalLoss ?? w.totalLossValue ?? w.lossValue ?? 0);
+    if (loss > 0) {
+      totalWasteLoss = addMoney(totalWasteLoss, loss);
+      count += 1;
+    }
+  }
+  return { totalWasteLoss, count };
+}
+
 export function computeFinanceDashboard({
   salesList = [],
   terminalTransactions = [],
@@ -474,6 +496,7 @@ export function computeFinanceDashboard({
   recipes = [],
   expensesList = [],
   salaryRecords = [],
+  wasteRecords = [],
   timeframe = "this_month",
   startDate = "",
   endDate = "",
@@ -506,6 +529,12 @@ export function computeFinanceDashboard({
     terminalFilter,
     sessionContext,
   });
+  const currentWaste = calculateWastePeriod({
+    wasteRecords,
+    bounds: currentBounds,
+    terminalFilter,
+    sessionContext,
+  });
   const previousSales = previousBounds
     ? calculateSalesPeriod({
         entries,
@@ -524,11 +553,20 @@ export function computeFinanceDashboard({
         sessionContext,
       })
     : null;
+  const previousWaste = previousBounds
+    ? calculateWastePeriod({
+        wasteRecords,
+        bounds: previousBounds,
+        terminalFilter,
+        sessionContext,
+      })
+    : null;
 
   const totalExpenses = currentExpenses.totalExpenses;
-  const netProfit = round2(subMoney(currentSales.grossProfit, totalExpenses));
+  const wasteLoss = currentWaste.totalWasteLoss;
+  const netProfit = round2(subMoney(currentSales.grossProfit, addMoney(totalExpenses, wasteLoss)));
   const previousNetProfit = previousSales
-    ? round2(subMoney(previousSales.grossProfit, previousExpenses?.totalExpenses || 0))
+    ? round2(subMoney(previousSales.grossProfit, addMoney(previousExpenses?.totalExpenses || 0, previousWaste?.totalWasteLoss || 0)))
     : 0;
   const grossMargin =
     currentSales.netSales > 0 ? round2((currentSales.grossProfit / currentSales.netSales) * 100) : 0;
@@ -586,6 +624,8 @@ export function computeFinanceDashboard({
       taxCollected: currentSales.taxCollected,
       operationalExpenses: currentExpenses.operationalTotal,
       salaryExpenses: currentExpenses.salaryPaid,
+      wasteLoss,
+      wasteCount: currentWaste.count,
       totalExpenses,
       salaryPending: currentExpenses.pendingSalary,
       pendingSalaryCount: currentExpenses.pendingSalaryCount,

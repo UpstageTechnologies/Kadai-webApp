@@ -11,6 +11,14 @@ import {
   normalizeRole,
 } from "../src/utils/authSession.js";
 import {
+  calculateLateMinutes,
+  calculateSalaryWithDeductions,
+  formatMinutesTo12Hour,
+  parseTimeToMinutes,
+  summarizeStaffMonthlyAttendance,
+} from "../src/utils/attendanceUtils.js";
+import { computeFinanceDashboard } from "../src/utils/financeDashboardService.js";
+import {
   EXPENSE_CATEGORIES,
   EXPENSE_STATUS,
   addMoney,
@@ -45,9 +53,12 @@ console.log("==================================================================\
 
 // 1. Role Normalization, Home Routing & Active+Approved Guards
 assert(normalizeRole("finance_manager") === ROLE_IDS.FINANCE_MANAGER, "Normalizes finance_manager role ID");
+assert(normalizeRole("Cashier / Shopkeeper") === ROLE_IDS.CASHIER, "Normalizes Cashier / Shopkeeper to cashier");
+assert(normalizeRole("shopkeeper") === ROLE_IDS.CASHIER, "Normalizes shopkeeper to cashier");
 assert(getHomeRouteForRole("finance_manager", true) === "/finance", "Finance Manager redirects to /finance");
-assert(getHomeRouteForRole("accountant", true) === "/accountant", "Accountant redirects to /accountant");
-assert(getHomeRouteForRole("cashier", true) === "/dashboard", "Cashier redirects to /dashboard (POS)");
+assert(getHomeRouteForRole("cashier", true) === "/billing", "Cashier / Shopkeeper redirects to /billing");
+assert(getHomeRouteForRole("waiter", true) === "/waiter", "Waiter redirects to /waiter");
+assert(getHomeRouteForRole("kitchen", true) === "/kitchen", "Kitchen redirects to /kitchen");
 assert(getHomeRouteForRole("owner", false) === "/dashboard", "Owner redirects to /dashboard (Admin)");
 
 const activeApprovedFM = {
@@ -87,35 +98,36 @@ const fmContext = {
     manage_reports: true,
   },
 };
-const accContext = {
+const cashierContext = {
   shopId: "shop_1",
   isStaff: true,
-  role: ROLE_IDS.ACCOUNTANT,
-  actorId: "ACC-101",
-  actorName: "Arun Accounts",
+  role: ROLE_IDS.CASHIER,
+  actorId: "CSH-101",
+  actorName: "Arun Cashier",
   isActiveAndApproved: true,
   approvalStatus: "approved",
   approvalLimit: 0,
   authorizedTerminalIds: ["all"],
   permissions: {
-    view_dashboard: true,
+    view_dashboard: false,
     submit_expense: true,
     approve_expense: false,
-    record_expense_payment: true,
+    record_expense_payment: false,
   },
 };
 
 assert(hasFinancePermission(fmContext, "view_dashboard") === true, "Finance Manager has view_dashboard permission");
-assert(hasFinancePermission(accContext, "approve_expense") === false, "Accountant lacks approve_expense permission");
+assert(hasFinancePermission(cashierContext, "view_dashboard") === false, "Cashier / Shopkeeper lacks finance view_dashboard permission");
+assert(hasFinancePermission(cashierContext, "approve_expense") === false, "Cashier / Shopkeeper lacks approve_expense permission");
 
-const smallAccExpense = { id: "e1", amount: 5000, requestedById: "ACC-101" };
-const hugeAccExpense = { id: "e2", amount: 60000, requestedById: "ACC-101" };
+const smallStaffExpense = { id: "e1", amount: 5000, requestedById: "CSH-101" };
+const hugeStaffExpense = { id: "e2", amount: 60000, requestedById: "CSH-101" };
 const fmSelfExpense = { id: "e3", amount: 1500, requestedById: "FIN-101" };
 
-assert(canApproveExpenseRecord(fmContext, smallAccExpense).allowed === true, "Finance Manager approves ₹5,000 request within ₹25,000 limit");
-assert(canApproveExpenseRecord(fmContext, hugeAccExpense).allowed === false, "Finance Manager blocked from approving ₹60,000 above ₹25,000 limit");
+assert(canApproveExpenseRecord(fmContext, smallStaffExpense).allowed === true, "Finance Manager approves ₹5,000 request within ₹25,000 limit");
+assert(canApproveExpenseRecord(fmContext, hugeStaffExpense).allowed === false, "Finance Manager blocked from approving ₹60,000 above ₹25,000 limit");
 assert(canApproveExpenseRecord(fmContext, fmSelfExpense).allowed === false, "Finance Manager cannot self-approve own expense request");
-assert(canApproveExpenseRecord(accContext, smallAccExpense).allowed === false, "Accountant cannot approve own expense request");
+assert(canApproveExpenseRecord(cashierContext, smallStaffExpense).allowed === false, "Cashier cannot approve expense requests");
 
 // 3. Decimal-safe money math
 assert(addMoney(0.1, 0.2) === 0.3, "Decimal-safe addMoney(0.1, 0.2) === 0.30");
@@ -299,6 +311,50 @@ assert(rules.includes("isFinanceManagerStaff"), "firestore.rules defines isFinan
 assert(rules.includes("match /finance_expenses/{expenseId}"), "firestore.rules secures finance_expenses");
 assert(rules.includes("request.resource.data.approvedById != resource.data.requestedById"), "firestore.rules blocks staff self-approval of expenses");
 assert(rules.includes("match /finance_audit_logs/{logId}"), "firestore.rules protects finance_audit_logs as immutable");
+assert(rules.includes("match /staff_attendance/{dateId}"), "firestore.rules secures staff_attendance for owner and finance manager");
+
+// 9. Attendance Time Parsing, Late Detection & Salary Deduction Calculation
+assert(parseTimeToMinutes("09:00 AM") === 540, "Parses 09:00 AM to 540 minutes");
+assert(parseTimeToMinutes("18:30") === 1110 && formatMinutesTo12Hour(1110) === "06:30 PM", "Parses 24h time and formats to 12h AM/PM");
+assert(calculateLateMinutes("09:15 AM", "09:00 AM", 15) === 0, "09:15 AM within 15m grace is not late");
+assert(calculateLateMinutes("09:25 AM", "09:00 AM", 15) === 25, "09:25 AM beyond 15m grace is 25m late");
+
+const sampleAttendance = [
+  { id: "2026-12-01", date: "2026-12-01", records: { "WTR-1": { status: "present", inTime: "09:05 AM" } } },
+  { id: "2026-12-02", date: "2026-12-02", records: { "WTR-1": { status: "present", inTime: "09:30 AM" } } }, // late 30m
+  { id: "2026-12-03", date: "2026-12-03", records: { "WTR-1": { status: "half_day", inTime: "01:00 PM" } } }, // half day + late
+  { id: "2026-12-04", date: "2026-12-04", records: { "WTR-1": { status: "leave" } } }, // 1 paid leave (free)
+  { id: "2026-12-05", date: "2026-12-05", records: { "WTR-1": { status: "leave" } } }, // 2nd leave -> 1 unpaid
+  { id: "2026-12-06", date: "2026-12-06", records: { "WTR-1": { status: "absent" } } }, // 1 absent
+];
+const attSum = summarizeStaffMonthlyAttendance(sampleAttendance, "WTR-1", undefined, "2026-12");
+assert(
+  attSum.present === 2 && attSum.halfDay === 1 && attSum.leave === 2 && attSum.absent === 1 && attSum.lateCount === 2,
+  `Attendance summary counts P:2 H:1 L:2 A:1 Late:2 (got P:${attSum.present} H:${attSum.halfDay} L:${attSum.leave} A:${attSum.absent} Late:${attSum.lateCount})`
+);
+const salCalc = calculateSalaryWithDeductions({
+  baseSalary: 15000, // ₹500/day for 30 days
+  attendanceSummary: attSum,
+});
+// Absent: 1 * 500 = 500; Half: 0.5 * 500 = 250; Unpaid leave: (2 - 1) * 500 = 500; Late: 2 * 100 = 200 -> Total deduction = 1450, Net = 13550
+assert(
+  salCalc.totalDeduction === 1450 && salCalc.netSalary === 13550,
+  `Salary deduction = ₹1450, Net Salary = ₹13550 (got ded=${salCalc.totalDeduction}, net=${salCalc.netSalary})`
+);
+
+// 10. Finance Dashboard includes Waste Loss in Net Profit
+const dashAnalytics = computeFinanceDashboard({
+  salesList,
+  onlineOrders,
+  terminals,
+  expensesList,
+  wasteRecords: [{ id: "w1", terminalId: "term_hotel", totalLoss: 150, createdAtMs: nowMs }],
+  timeframe: "all",
+});
+assert(
+  dashAnalytics.kpis.wasteLoss === 150 && dashAnalytics.kpis.netProfit === 900,
+  `Finance Dashboard deducts wasteLoss ₹150 from netProfit (got waste=${dashAnalytics.kpis.wasteLoss}, net=${dashAnalytics.kpis.netProfit})`
+);
 
 console.log("\n==================================================================");
 console.log(`🎯 SUMMARY: ${passed}/${total} Finance Module Checks Passed`);

@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { collection, onSnapshot, doc, addDoc, setDoc, updateDoc, serverTimestamp } from "firebase/firestore";
 import { db, auth } from "../utils/firebase";
 import { getOrderClassification, playNotificationSound, getNextDailyTokenNumber } from "../utils/restaurantOrderService";
+import { performFullLogout } from "../utils/authSession";
 
 const QUICK_TABLES = [
   "Table 1",
@@ -315,7 +316,7 @@ export default function WaiterOrder() {
         await updateDoc(doc(db, "kitchen_orders", orderId), updateData);
       } catch (_) {}
 
-      alert(`Dishes for "${tableDisplay}" marked as SERVED! ✓\nFull bill with amounts is now ready at the Counter for printing.`);
+      alert(`Order "${tableDisplay}" finished & bill sent to Cashier!`);
     } catch (err) {
       alert("Failed to update status: " + err.message);
     }
@@ -335,11 +336,7 @@ export default function WaiterOrder() {
 
   const handleLogout = () => {
     if (window.confirm("Do you want to log out of Waiter Portal?")) {
-      localStorage.removeItem("staff_id");
-      localStorage.removeItem("staff_name");
-      localStorage.removeItem("staff_role");
-      localStorage.removeItem("is_staff");
-      window.location.href = "/login";
+      performFullLogout();
     }
   };
 
@@ -822,11 +819,11 @@ export default function WaiterOrder() {
                             backgroundColor: isReady ? "#16a34a" : "#0284c7",
                           }}
                         >
-                          {isReady ? "✓ Deliver & Send Bill to Counter" : "✓ Mark Served & Ready for Bill"}
+                          {isReady ? "✓ Finish Order & Send Bill to Cashier" : "✓ Finish Order & Send Bill to Cashier"}
                         </button>
                       ) : (
                         <div style={{ width: "100%", padding: "8px", backgroundColor: "#e0f2fe", borderRadius: "8px", color: "#0369a1", fontSize: "12px", fontWeight: "700", textAlign: "center" }}>
-                          🔔 Served! Bill is awaiting checkout at the Counter.
+                          ✓ Bill sent to Cashier for checkout.
                         </div>
                       )}
                     </div>

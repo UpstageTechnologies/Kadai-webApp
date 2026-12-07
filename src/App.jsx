@@ -38,11 +38,11 @@ export default function App() {
         <Route path="/login" element={!isAuthenticated ? <Login /> : <Navigate to={getHomeRedirect()} replace />} />
         <Route path="/register" element={!isAuthenticated ? <Register /> : <Navigate to={getHomeRedirect()} replace />} />
 
-        {/* Finance Manager & Accountant Protected Portals */}
+        {/* Finance Manager Protected Portal */}
         <Route
           path="/finance"
           element={
-            <ProtectedRoute authSession={authSession} allowedRoles={[ROLE_IDS.FINANCE_MANAGER, ROLE_IDS.ACCOUNTANT]}>
+            <ProtectedRoute authSession={authSession} allowedRoles={[ROLE_IDS.FINANCE_MANAGER]}>
               <FinancePortal authSession={authSession} portalMode="finance_manager" />
             </ProtectedRoute>
           }
@@ -50,16 +50,8 @@ export default function App() {
         <Route
           path="/finance/:section"
           element={
-            <ProtectedRoute authSession={authSession} allowedRoles={[ROLE_IDS.FINANCE_MANAGER, ROLE_IDS.ACCOUNTANT]}>
+            <ProtectedRoute authSession={authSession} allowedRoles={[ROLE_IDS.FINANCE_MANAGER]}>
               <FinancePortal authSession={authSession} portalMode="finance_manager" />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/accountant"
-          element={
-            <ProtectedRoute authSession={authSession} allowedRoles={[ROLE_IDS.ACCOUNTANT, ROLE_IDS.FINANCE_MANAGER]}>
-              <FinancePortal authSession={authSession} portalMode="accountant" />
             </ProtectedRoute>
           }
         />
@@ -140,7 +132,7 @@ export default function App() {
         <Route
           path="/customers"
           element={
-            <ProtectedRoute authSession={authSession} allowedRoles={posStaffRoles}>
+            <ProtectedRoute authSession={authSession} allowedRoles={[ROLE_IDS.EMPLOYEE, ROLE_IDS.DELIVERY]}>
               <Dashboard key="customers" initialTab="customers" />
             </ProtectedRoute>
           }
@@ -172,7 +164,7 @@ export default function App() {
         <Route
           path="/shift-handover"
           element={
-            <ProtectedRoute authSession={authSession} allowedRoles={[...posStaffRoles, ROLE_IDS.PHARMACIST]}>
+            <ProtectedRoute authSession={authSession} allowedRoles={[ROLE_IDS.EMPLOYEE, ROLE_IDS.DELIVERY, ROLE_IDS.PHARMACIST]}>
               <Dashboard key="shift_handover" initialTab="shift_handover" />
             </ProtectedRoute>
           }

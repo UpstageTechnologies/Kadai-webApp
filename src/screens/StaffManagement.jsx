@@ -9,6 +9,13 @@ import {
   resolveEffectivePermissions,
 } from "../utils/authSession";
 import { appendFinanceAuditLog, formatDateTime } from "../utils/financeService";
+import AttendanceTimeInput from "../components/AttendanceTimeInput";
+import {
+  DEFAULT_PAYROLL_RULES,
+  calculateLateMinutes,
+  formatMinutesTo12Hour,
+  normalizePayrollRules,
+} from "../utils/attendanceUtils";
 
 const FINANCE_AND_POS_ROLES = [
   {
@@ -18,28 +25,18 @@ const FINANCE_AND_POS_ROLES = [
     badge: "Finance Manager",
     color: "#0f766e",
     bgColor: "#ccfbf1",
-    desc: "Full financial dashboard, P&L, expense approvals, supplier payments, budgets & reports",
+    desc: "Full financial dashboard, P&L, waste loss, expenses, attendance & salary calculation",
     portalPath: "/finance",
   },
   {
-    id: ROLE_IDS.ACCOUNTANT,
-    label: "Accountant",
-    icon: "🧮",
-    badge: "Accountant",
-    color: "#1d4ed8",
-    bgColor: "#dbeafe",
-    desc: "Records income/expenses, payments, reconciles accounts & views assigned reports",
-    portalPath: "/accountant",
-  },
-  {
     id: ROLE_IDS.CASHIER,
-    label: "Cashier",
+    label: "Cashier / Shopkeeper",
     icon: "🧾",
-    badge: "Cashier",
+    badge: "Cashier / Shopkeeper",
     color: "#7c3aed",
     bgColor: "#ede9fe",
-    desc: "POS counter billing, cash drawer sessions & customer checkout",
-    portalPath: "/dashboard",
+    desc: "Billing, online orders & sales view",
+    portalPath: "/billing",
   },
 ];
 
@@ -121,7 +118,7 @@ const MEDICAL_ROLE_OPTIONS = [
   },
 ];
 
-export default function StaffManagement({ onBack }) {
+export default function StaffManagement({ onBack, attendanceOnly = false }) {
   const [shopType, setShopType] = useState(() => localStorage.getItem("shop_type") || "");
   const isMedical = (shopType || "").trim().toLowerCase() === "medical";
   const activeRoles = useMemo(() => (isMedical ? MEDICAL_ROLE_OPTIONS : ROLE_OPTIONS), [isMedical]);
@@ -156,12 +153,31 @@ export default function StaffManagement({ onBack }) {
 
   // Sub Tab: "accounts" vs "attendance"
   const [activeSubTab, setActiveSubTab] = useState("attendance");
+  const currentSubTab = attendanceOnly ? "attendance" : activeSubTab;
 
   // Attendance states
   const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [attendanceRecords, setAttendanceRecords] = useState({});
+  const [payrollRules, setPayrollRules] = useState(DEFAULT_PAYROLL_RULES);
 
   const currentUid = auth.currentUser?.uid || localStorage.getItem("uid");
+  const actorId = localStorage.getItem("is_staff") === "true" ? (localStorage.getItem("staff_id") || "STAFF") : "OWNER";
+  const actorName = localStorage.getItem("is_staff") === "true" ? (localStorage.getItem("staff_name") || "Staff") : "Store Owner";
+
+  // Listen to payroll rules for shift start time / late indicator
+  useEffect(() => {
+    if (!currentUid) return undefined;
+    const unsub = onSnapshot(
+      doc(db, "users", currentUid, "finance_settings", "payroll_rules"),
+      (snap) => {
+        if (snap.exists()) {
+          setPayrollRules(normalizePayrollRules(snap.data()));
+        }
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [currentUid]);
 
   // Sync shopType from user document
   useEffect(() => {
@@ -203,7 +219,7 @@ export default function StaffManagement({ onBack }) {
   const handleSetStaffStatus = async (sId, status) => {
     if (!currentUid) return;
     const now = new Date();
-    const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const timeStr = formatMinutesTo12Hour(now.getHours() * 60 + now.getMinutes());
 
     const existing = attendanceRecords[sId] || {};
     const updated = {
@@ -222,7 +238,13 @@ export default function StaffManagement({ onBack }) {
     try {
       await setDoc(
         doc(db, "users", currentUid, "staff_attendance", selectedDate),
-        { date: selectedDate, records: updated, updatedAt: serverTimestamp() },
+        {
+          date: selectedDate,
+          records: updated,
+          updatedById: actorId,
+          updatedByName: actorName,
+          updatedAt: serverTimestamp(),
+        },
         { merge: true }
       );
     } catch (err) {
@@ -245,7 +267,13 @@ export default function StaffManagement({ onBack }) {
     try {
       await setDoc(
         doc(db, "users", currentUid, "staff_attendance", selectedDate),
-        { date: selectedDate, records: updated, updatedAt: serverTimestamp() },
+        {
+          date: selectedDate,
+          records: updated,
+          updatedById: actorId,
+          updatedByName: actorName,
+          updatedAt: serverTimestamp(),
+        },
         { merge: true }
       );
     } catch (err) {
@@ -256,7 +284,7 @@ export default function StaffManagement({ onBack }) {
   const handleMarkAllPresent = async () => {
     if (!currentUid || staffList.length === 0) return;
     const now = new Date();
-    const timeStr = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const timeStr = formatMinutesTo12Hour(now.getHours() * 60 + now.getMinutes());
     const updated = { ...attendanceRecords };
 
     staffList.forEach((s) => {
@@ -275,7 +303,13 @@ export default function StaffManagement({ onBack }) {
     try {
       await setDoc(
         doc(db, "users", currentUid, "staff_attendance", selectedDate),
-        { date: selectedDate, records: updated, updatedAt: serverTimestamp() },
+        {
+          date: selectedDate,
+          records: updated,
+          updatedById: actorId,
+          updatedByName: actorName,
+          updatedAt: serverTimestamp(),
+        },
         { merge: true }
       );
       alert(`✅ Marked all ${staffList.length} staff as Present for ${selectedDate}!`);
@@ -364,7 +398,6 @@ export default function StaffManagement({ onBack }) {
   const generateAutoStaffId = (role = selectedRole) => {
     let prefix = "EMP";
     if (role === ROLE_IDS.FINANCE_MANAGER) prefix = "FIN";
-    else if (role === ROLE_IDS.ACCOUNTANT) prefix = "ACC";
     else if (role === ROLE_IDS.CASHIER) prefix = "CSH";
     else if (role === "waiter") prefix = "WTR";
     else if (role === "kitchen") prefix = "KIT";
@@ -444,8 +477,7 @@ export default function StaffManagement({ onBack }) {
     try {
       const cleanStaffId = staffId.trim().toUpperCase();
       const isActiveBool = accountStatus === "active";
-      const isFinanceRole =
-        selectedRole === ROLE_IDS.FINANCE_MANAGER || selectedRole === ROLE_IDS.ACCOUNTANT;
+      const isFinanceRole = selectedRole === ROLE_IDS.FINANCE_MANAGER;
 
       const staffPayload = {
         staffId: cleanStaffId,
@@ -612,7 +644,7 @@ export default function StaffManagement({ onBack }) {
   const copyCredentials = (sId, sPwd, sRole) => {
     let portalName = "store web portal";
     if (sRole === ROLE_IDS.FINANCE_MANAGER) portalName = "Finance Manager portal (/finance)";
-    else if (sRole === ROLE_IDS.ACCOUNTANT) portalName = "Accountant portal (/accountant)";
+    else if (sRole === ROLE_IDS.CASHIER) portalName = "Cashier / Shopkeeper portal (/billing)";
     else if (sRole === "pharmacist") portalName = "Pharmacy POS portal (/pharmacist)";
     else if (sRole === "ward_incharge") portalName = "Hospital Ward portal (/ward)";
     else if (sRole === "lab_technician") portalName = "Diagnostic Lab portal (/lab)";
@@ -656,14 +688,18 @@ export default function StaffManagement({ onBack }) {
             </button>
           )}
           <div>
-            <h2 style={styles.pageTitle}>👥 Staff Accounts & Daily Attendance</h2>
+            <h2 style={styles.pageTitle}>
+              {attendanceOnly ? "📅 Daily Staff Attendance" : "👥 Staff Accounts & Daily Attendance"}
+            </h2>
             <p style={styles.pageSubtitle}>
-              Manage staff permissions, roles, and track daily attendance (பணியாளர் வருகைப் பதிவு)
+              {attendanceOnly
+                ? "Track daily attendance, half duty, leave & in/out times (பணியாளர் வருகைப் பதிவு)"
+                : "Manage staff permissions, roles, and track daily attendance (பணியாளர் வருகைப் பதிவு)"}
             </p>
           </div>
         </div>
 
-        {activeSubTab === "accounts" ? (
+        {!attendanceOnly && currentSubTab === "accounts" ? (
           <button type="button" onClick={handleOpenAddModal} style={styles.addBtn}>
             + Create New Staff Account
           </button>
@@ -675,15 +711,16 @@ export default function StaffManagement({ onBack }) {
       </div>
 
       {/* Sub Tabs Switcher: Accounts vs Attendance */}
+      {!attendanceOnly && (
       <div style={styles.subTabsRow}>
         <button
           type="button"
           onClick={() => setActiveSubTab("accounts")}
           style={{
             ...styles.subTabBtn,
-            backgroundColor: activeSubTab === "accounts" ? "#0f172a" : "#ffffff",
-            color: activeSubTab === "accounts" ? "#ffffff" : "#475569",
-            borderColor: activeSubTab === "accounts" ? "#0f172a" : "#cbd5e1"
+            backgroundColor: currentSubTab === "accounts" ? "#0f172a" : "#ffffff",
+            color: currentSubTab === "accounts" ? "#ffffff" : "#475569",
+            borderColor: currentSubTab === "accounts" ? "#0f172a" : "#cbd5e1"
           }}
         >
           <span>👥</span>
@@ -695,9 +732,9 @@ export default function StaffManagement({ onBack }) {
           onClick={() => setActiveSubTab("attendance")}
           style={{
             ...styles.subTabBtn,
-            backgroundColor: activeSubTab === "attendance" ? "#16a34a" : "#ffffff",
-            color: activeSubTab === "attendance" ? "#ffffff" : "#475569",
-            borderColor: activeSubTab === "attendance" ? "#16a34a" : "#cbd5e1"
+            backgroundColor: currentSubTab === "attendance" ? "#16a34a" : "#ffffff",
+            color: currentSubTab === "attendance" ? "#ffffff" : "#475569",
+            borderColor: currentSubTab === "attendance" ? "#16a34a" : "#cbd5e1"
           }}
         >
           <span>📅</span>
@@ -706,16 +743,17 @@ export default function StaffManagement({ onBack }) {
             fontSize: "11px",
             padding: "2px 7px",
             borderRadius: "10px",
-            backgroundColor: activeSubTab === "attendance" ? "rgba(255,255,255,0.25)" : "#dcfce7",
-            color: activeSubTab === "attendance" ? "#ffffff" : "#166534",
+            backgroundColor: currentSubTab === "attendance" ? "rgba(255,255,255,0.25)" : "#dcfce7",
+            color: currentSubTab === "attendance" ? "#ffffff" : "#166534",
             fontWeight: "800"
           }}>
             {attendanceStats.present}/{staffList.length} Present
           </span>
         </button>
       </div>
+      )}
 
-      {activeSubTab === "accounts" && (
+      {!attendanceOnly && currentSubTab === "accounts" && (
         <>
       {/* Staff List Table */}
       <div style={styles.tableCard}>
@@ -819,7 +857,7 @@ export default function StaffManagement({ onBack }) {
                           >
                             {isAct ? "🟢 Active" : "⏸️ Inactive"}
                           </button>
-                          {(s.role === ROLE_IDS.FINANCE_MANAGER || s.role === ROLE_IDS.ACCOUNTANT) && (
+                          {s.role === ROLE_IDS.FINANCE_MANAGER && (
                             <div style={{ display: "flex", gap: "4px", alignItems: "center", flexWrap: "wrap" }}>
                               <span
                                 style={{
@@ -901,7 +939,7 @@ export default function StaffManagement({ onBack }) {
                               Portal ↗
                             </a>
                           )}
-                          {(s.role === ROLE_IDS.FINANCE_MANAGER || s.role === ROLE_IDS.ACCOUNTANT) && (
+                          {s.role === ROLE_IDS.FINANCE_MANAGER && (
                             <button
                               type="button"
                               onClick={() => handleOpenActivityLogs(s)}
@@ -950,7 +988,7 @@ export default function StaffManagement({ onBack }) {
       )}
 
       {/* ATTENDANCE SUB-TAB */}
-      {activeSubTab === "attendance" && (
+      {currentSubTab === "attendance" && (
         <div>
           {/* Attendance Controls Bar */}
           <div style={styles.attControlsRow}>
@@ -1065,9 +1103,20 @@ export default function StaffManagement({ onBack }) {
                   <tbody>
                     {staffList.map((s, idx) => {
                       const sId = s.id || s.staffId;
-                      const roleObj = ROLE_OPTIONS.find((r) => r.id === s.role) || ROLE_OPTIONS[3];
+                      const allKnownRoles = [...ROLE_OPTIONS, ...MEDICAL_ROLE_OPTIONS];
+                      const roleObj = allKnownRoles.find((r) => r.id === s.role) || {
+                        id: s.role || "staff",
+                        label: s.role || "Staff",
+                        icon: "👤",
+                        color: "#4f46e5",
+                        bgColor: "#ede9fe",
+                      };
                       const rec = attendanceRecords[sId] || {};
                       const status = rec.status || "not_marked";
+                      const lateMins =
+                        status === "present" || status === "half_day"
+                          ? calculateLateMinutes(rec.inTime, payrollRules.shiftStartTime, payrollRules.graceMinutes)
+                          : 0;
 
                       return (
                         <tr key={sId || idx} style={styles.tr}>
@@ -1162,22 +1211,34 @@ export default function StaffManagement({ onBack }) {
                           </td>
 
                           <td style={styles.td}>
-                            <input
-                              type="text"
-                              value={rec.inTime || ""}
-                              onChange={(e) => handleUpdateStaffTime(sId, "inTime", e.target.value)}
-                              placeholder="09:00 AM"
-                              style={styles.timeInput}
-                            />
+                            <div style={{ display: "flex", flexDirection: "column", gap: "3px", alignItems: "flex-start" }}>
+                              <AttendanceTimeInput
+                                value={rec.inTime || ""}
+                                onChange={(val) => handleUpdateStaffTime(sId, "inTime", val)}
+                                placeholder="09:00 AM"
+                              />
+                              {lateMins > 0 && (
+                                <span
+                                  style={{
+                                    fontSize: "10px",
+                                    fontWeight: "800",
+                                    color: "#b45309",
+                                    backgroundColor: "#fef3c7",
+                                    padding: "1px 6px",
+                                    borderRadius: "6px",
+                                  }}
+                                >
+                                  Late {lateMins}m
+                                </span>
+                              )}
+                            </div>
                           </td>
 
                           <td style={styles.td}>
-                            <input
-                              type="text"
+                            <AttendanceTimeInput
                               value={rec.outTime || ""}
-                              onChange={(e) => handleUpdateStaffTime(sId, "outTime", e.target.value)}
+                              onChange={(val) => handleUpdateStaffTime(sId, "outTime", val)}
                               placeholder="06:00 PM"
-                              style={styles.timeInput}
                             />
                           </td>
 
@@ -1265,7 +1326,7 @@ export default function StaffManagement({ onBack }) {
                 </select>
               </div>
 
-              {(selectedRole === ROLE_IDS.FINANCE_MANAGER || selectedRole === ROLE_IDS.ACCOUNTANT) && (
+              {selectedRole === ROLE_IDS.FINANCE_MANAGER && (
                 <div style={{ padding: "12px", borderRadius: "10px", backgroundColor: "#f8fafc", border: "1.5px solid #cbd5e1", display: "flex", flexDirection: "column", gap: "10px" }}>
                   <div style={{ fontWeight: "800", fontSize: "12.5px", color: "#0f172a" }}>
                     🛡️ Finance Access Control &amp; Granular Permissions
