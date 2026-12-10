@@ -11,6 +11,7 @@ import {
   serverTimestamp,
 } from "firebase/firestore";
 import { auth } from "./firebase";
+import { hashPassword } from "./cryptoUtils";
 import { deductRecipeStock } from "./recipeStockService";
 import { recordOrderCustomerFallback } from "./customerCrmService";
 
@@ -420,6 +421,49 @@ export async function updateOnlineOrderStatus({
   return { success: true };
 }
 
+function extractLatLng(source = {}) {
+  if (!source || typeof source !== "object") return { lat: null, lng: null };
+  const nested =
+    source.deliveryLocation ||
+    source.customerLocation ||
+    source.shopLocation ||
+    source.location ||
+    source.coords ||
+    {};
+  const rawLat =
+    source.deliveryLatitude ??
+    source.customerLatitude ??
+    source.shopLatitude ??
+    source.latitude ??
+    source.lat ??
+    nested.latitude ??
+    nested.lat ??
+    null;
+  const rawLng =
+    source.deliveryLongitude ??
+    source.customerLongitude ??
+    source.shopLongitude ??
+    source.longitude ??
+    source.lng ??
+    source.lon ??
+    nested.longitude ??
+    nested.lng ??
+    nested.lon ??
+    null;
+  const lat = rawLat !== null && rawLat !== "" && Number.isFinite(Number(rawLat)) ? Number(rawLat) : null;
+  const lng = rawLng !== null && rawLng !== "" && Number.isFinite(Number(rawLng)) ? Number(rawLng) : null;
+  return { lat, lng };
+}
+
+function buildGoogleMapsUrl(address = "", lat = null, lng = null) {
+  if (lat !== null && lng !== null) {
+    return `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
+  }
+  const cleanAddr = asText(address).trim();
+  if (!cleanAddr || cleanAddr === "Address not provided") return "";
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(cleanAddr)}`;
+}
+
 /**
  * Assign Order to Delivery Boy & Create Delivery Task for Delivery App
  */
@@ -440,8 +484,9 @@ export async function assignDeliveryBoyToOnlineOrder({
   if (!orderId) throw new Error("Order document ID missing for this order.");
 
   let finalStaffName = selectedStaff?.name || (customName || "").trim();
-  let finalStaffPhone = selectedStaff?.mobile || (customPhone || "").trim();
+  let finalStaffPhone = selectedStaff?.mobile || selectedStaff?.phone || (customPhone || "").trim();
   let finalStaffId = selectedStaff?.staffId || selectedStaff?.id || "";
+  let autoCreatedStaff = null;
 
   if (!finalStaffName) {
     throw new Error("Please select or enter the Delivery Boy's name.");
@@ -451,7 +496,7 @@ export async function assignDeliveryBoyToOnlineOrder({
   if (!selectedStaff && finalStaffPhone) {
     const cleanCustomPhone = finalStaffPhone.replace(/\D/g, "");
     const existingStaff = deliveryStaffList.find(
-      (s) => (s.mobile || "").replace(/\D/g, "") === cleanCustomPhone
+      (s) => (s.mobile || s.phone || "").replace(/\D/g, "") === cleanCustomPhone
     );
 
     if (existingStaff) {
@@ -461,19 +506,31 @@ export async function assignDeliveryBoyToOnlineOrder({
       const currentYear = new Date().getFullYear();
       finalStaffId = `${currentYear}DEL${Date.now().toString().slice(-4)}`;
       const autoPass = cleanCustomPhone.length >= 6 ? cleanCustomPhone.slice(-6) : "del12345";
+      const passwordHash = await hashPassword(autoPass);
       const newStaffPayload = {
+        id: finalStaffId,
         staffId: finalStaffId,
         name: finalStaffName,
         mobile: finalStaffPhone,
+        phone: finalStaffPhone,
         password: autoPass,
+        passwordHash,
         role: "delivery",
+        status: "active",
+        isActive: true,
+        approvalStatus: "approved",
         masterUid: sellerUid,
+        ownerUid: sellerUid,
+        userId: sellerUid,
+        shopId: sellerUid,
         createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       };
 
       try {
-        await setDoc(doc(db, "users", sellerUid, "staffs", finalStaffId), newStaffPayload);
-        await setDoc(doc(db, "staffs", finalStaffId), newStaffPayload);
+        await setDoc(doc(db, "users", sellerUid, "staffs", finalStaffId), newStaffPayload, { merge: true });
+        await setDoc(doc(db, "staffs", finalStaffId), newStaffPayload, { merge: true });
+        autoCreatedStaff = { staffId: finalStaffId, password: autoPass };
       } catch (regErr) {
         console.warn("Staff auto-registration notice:", regErr?.message);
       }
@@ -484,31 +541,106 @@ export async function assignDeliveryBoyToOnlineOrder({
     finalStaffId = `DEL-${Date.now().toString().slice(-4)}`;
   }
 
-  const displayItems = asArray(order.items);
+  // Resolve full shop profile & location fallback from users/{sellerUid}
+  let resolvedShopName = shopProfile.name || shopProfile.storeName || shopProfile.shopName || "My Store";
+  let resolvedShopAddress = shopProfile.address || "";
+  let resolvedShopPhone = shopProfile.phone || shopProfile.mobile || "";
+  let shopCoords = extractLatLng(shopProfile);
+
+  if (!resolvedShopAddress || !resolvedShopPhone || shopCoords.lat === null) {
+    try {
+      const shopSnap = await getDoc(doc(db, "users", sellerUid));
+      if (shopSnap.exists()) {
+        const sData = shopSnap.data();
+        const isOrdGlobal = mode === "global" || Boolean(order.isGlobalMode);
+        resolvedShopName =
+          shopProfile.name ||
+          (isOrdGlobal ? sData.global_shopName || sData.globalStoreName : sData.local_shopName || sData.localStoreName) ||
+          sData.shopName ||
+          sData.storeName ||
+          resolvedShopName;
+        const rawAddr =
+          (isOrdGlobal ? sData.global_address : sData.local_address) ||
+          sData.address ||
+          "";
+        if (!resolvedShopAddress) {
+          resolvedShopAddress = typeof rawAddr === "string" ? rawAddr : (rawAddr?.fullAddress || "");
+        }
+        if (!resolvedShopPhone) {
+          resolvedShopPhone = sData.phone || sData.mobile || "";
+        }
+        if (shopCoords.lat === null) {
+          shopCoords = extractLatLng(sData);
+        }
+      }
+    } catch (_) {}
+  }
+
+  let displayItems = asArray(order.items);
+  if (!displayItems.length && Array.isArray(order.orderedShops)) {
+    const myShop = order.orderedShops.find((s) => s?.shopId === sellerUid);
+    if (myShop) displayItems = myShop.items || [];
+  }
+  const itemCount = displayItems.reduce((sum, it) => sum + (Number(it?.qty ?? it?.quantity ?? 1) || 1), 0);
   const orderTotal = computeOrderTotal(order, sellerUid);
   const customerId = asText(order.customerUid || order.customerId || order.userId || "");
+  const deliveryAddress = asText(order.deliveryAddress || order.address || "Address not provided");
+  const customerCoords = extractLatLng(order);
+  const customerMapUrl = asText(order.customerMapUrl || order.mapUrl) || buildGoogleMapsUrl(deliveryAddress, customerCoords.lat, customerCoords.lng);
+  const shopMapUrl = buildGoogleMapsUrl(resolvedShopAddress || resolvedShopName, shopCoords.lat, shopCoords.lng);
+  const subCol = mode === "global" || order.isGlobalMode ? "global_orders" : "local_orders";
+  const paymentMode = asText(order.paymentMode || order.paymentMethod || "COD").toUpperCase();
+  const paymentStatus = paymentMode === "COD" ? "collect_cash" : "paid";
+  const nowIso = new Date().toISOString();
 
   const deliveryTask = {
     id: orderId,
     orderId: String(order.orderId || orderId),
     orderDocId: orderId,
     shopId: sellerUid,
-    shopName: shopProfile.name || "My Store",
-    shopAddress: shopProfile.address || "",
-    shopPhone: shopProfile.phone || "",
+    shopName: resolvedShopName,
+    shopAddress: resolvedShopAddress,
+    shopPhone: resolvedShopPhone,
+    shopLatitude: shopCoords.lat,
+    shopLongitude: shopCoords.lng,
+    shopMapUrl,
     customerName: asText(order.customerName || "Customer"),
     customerPhone: asText(order.customerPhone || ""),
     customerUid: customerId,
-    deliveryAddress: asText(order.deliveryAddress || "Address not provided"),
+    deliveryAddress,
+    deliveryLatitude: customerCoords.lat,
+    deliveryLongitude: customerCoords.lng,
+    customerMapUrl,
     items: displayItems,
+    itemCount,
     totalAmount: orderTotal,
-    paymentMode: order.paymentMode || "COD",
+    paymentMode,
+    paymentStatus,
     assignedStaffId: finalStaffId,
     assignedStaffName: finalStaffName,
     assignedStaffPhone: finalStaffPhone,
+    deliveryPersonId: finalStaffId,
+    deliveryPersonName: finalStaffName,
+    deliveryPersonPhone: finalStaffPhone,
     assignedDeliveryAuthUid: selectedStaff?.authUid || "",
     status: "assigned",
+    deliveryStatus: "assigned",
+    rejectionReason: "",
+    acceptedAt: null,
+    collectedAt: null,
+    onTheWayAt: null,
+    deliveredAt: null,
+    statusHistory: [
+      {
+        status: "Assigned",
+        timestamp: nowIso,
+        updatedBy: sellerUid,
+        updatedByName: resolvedShopName,
+        notes: `Order dispatched to ${finalStaffName}`,
+      },
+    ],
     orderMode: mode || (order.isGlobalMode ? "global" : "local"),
+    subCollection: subCol,
     assignedAt: serverTimestamp(),
     createdAt: order.createdAt || serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -521,10 +653,10 @@ export async function assignDeliveryBoyToOnlineOrder({
   await setDoc(doc(db, "users", sellerUid, "delivery_orders", orderId), deliveryTask, { merge: true });
 
   // 3. Update order in POS shop collection (local_orders or global_orders)
-  const subCol = mode === "global" || order.isGlobalMode ? "global_orders" : "local_orders";
   const posUpdate = {
     status: "Out For Delivery",
     deliveryStatus: "assigned",
+    deliveryRejectionReason: "",
     assignedDeliveryBoyId: finalStaffId,
     assignedDeliveryBoyName: finalStaffName,
     assignedDeliveryBoyPhone: finalStaffPhone,
@@ -544,6 +676,8 @@ export async function assignDeliveryBoyToOnlineOrder({
       await updateDoc(doc(db, "customers", customerId, "orders", orderId), {
         status: "Out For Delivery",
         deliveryStatus: "assigned",
+        assignedDeliveryBoyId: finalStaffId,
+        deliveryBoyId: finalStaffId,
         deliveryBoyName: finalStaffName,
         deliveryBoyPhone: finalStaffPhone,
         updatedAt: serverTimestamp(),
@@ -551,7 +685,7 @@ export async function assignDeliveryBoyToOnlineOrder({
     } catch (_) {}
   }
 
-  return { finalStaffName, finalStaffPhone, finalStaffId };
+  return { finalStaffName, finalStaffPhone, finalStaffId, autoCreatedStaff };
 }
 
 /**

@@ -2,7 +2,7 @@
  * Kadai Web App / Upstage POS Centralized Subscription Service
  * 
  * Central source of truth for:
- * - Subscription Plans (BASIC, PREMIUM, PRO)
+ * - Subscription Plans (BASIC, PARTNER, PREMIUM, PRO)
  * - Durations & Date Calculations
  * - Expiry Detection
  * - Feature Locks & Limits (Inventory, Purchases, Journal Reports, Shop UID)
@@ -11,6 +11,7 @@
 
 export const PLAN_NAMES = {
   BASIC: "Basic",
+  PARTNER: "Partner",
   PREMIUM: "Premium",
   PRO: "Pro",
 };
@@ -35,10 +36,45 @@ export const PLAN_CONFIG = {
       purchaseLimit: 10,
       reportLimitMonths: 1,
     },
+    scanLocks: {
+      sales: false,
+      purchase: false,
+      product: false,
+      salesLimit: 10,
+    },
     features: [
-      "Unlimited Barcode Scans",
+      "Sales Scanner Unlocks Up To 10 Sales",
+      "Manual Sales After 10 Sales",
       "Max 10 Purchases Only",
       "Inventory Limit: Max 10 Items",
+      "Journal Reports: Last 1 Month Only",
+    ],
+  },
+  [PLAN_NAMES.PARTNER]: {
+    name: "Partner",
+    color: "#0ea5e9",
+    prices: {
+      monthly: 299,
+    },
+    days: {
+      monthly: 30,
+    },
+    limits: {
+      inventoryLimit: 50,
+      purchaseLimit: 50,
+      reportLimitMonths: 1,
+    },
+    scanLocks: {
+      sales: true,
+      purchase: false,
+      product: false,
+      salesLimit: null,
+    },
+    features: [
+      "Unlimited Manual Sales",
+      "Sales Scanner Locked",
+      "Purchase Scan: Max 50 Products",
+      "Inventory Limit: Max 50 Items",
       "Journal Reports: Last 1 Month Only",
     ],
   },
@@ -54,14 +90,20 @@ export const PLAN_CONFIG = {
       yearly: 365,
     },
     limits: {
-      inventoryLimit: 200,
-      purchaseLimit: 200,
+      inventoryLimit: 100,
+      purchaseLimit: 100,
       reportLimitMonths: 3,
+    },
+    scanLocks: {
+      sales: false,
+      purchase: false,
+      product: false,
+      salesLimit: null,
     },
     features: [
       "Unlimited Barcode Scans",
-      "Max 200 Purchases Only",
-      "Inventory Limit: Max 200 Items",
+      "Max 100 Purchases Only",
+      "Inventory Limit: Max 100 Items",
       "Journal Reports: Last 3 Months",
     ],
   },
@@ -77,14 +119,20 @@ export const PLAN_CONFIG = {
       yearly: 365,
     },
     limits: {
-      inventoryLimit: -1, // Unlimited
-      purchaseLimit: -1,  // Unlimited
+      inventoryLimit: 200,
+      purchaseLimit: 200,
       reportLimitMonths: -1, // Unlimited
+    },
+    scanLocks: {
+      sales: false,
+      purchase: false,
+      product: false,
+      salesLimit: null,
     },
     features: [
       "Unlimited Barcode Scans",
-      "Unlimited Purchases",
-      "Unlimited Inventory Storage",
+      "Max 200 Purchases Only",
+      "Inventory Limit: Max 200 Items",
       "Unlimited Journal Reports (All Time)",
     ],
   },
@@ -93,13 +141,14 @@ export const PLAN_CONFIG = {
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Normalizes plan name string to standard casing ("Basic" | "Premium" | "Pro").
+ * Normalizes plan name string to standard casing ("Basic" | "Partner" | "Premium" | "Pro").
  */
 export const normalizePlanName = (rawPlan) => {
   if (!rawPlan || typeof rawPlan !== "string") return PLAN_NAMES.BASIC;
   const lower = rawPlan.trim().toLowerCase();
-  if (lower.includes("pro")) return PLAN_NAMES.PRO;
+  if (lower.includes("partner")) return PLAN_NAMES.PARTNER;
   if (lower.includes("premium")) return PLAN_NAMES.PREMIUM;
+  if (lower.includes("pro")) return PLAN_NAMES.PRO;
   return PLAN_NAMES.BASIC;
 };
 
@@ -168,11 +217,37 @@ export const getPlanLimits = (planName) => {
 };
 
 /**
+ * Returns scanner lock configuration for a plan.
+ */
+export const getScanLocks = (planName) => {
+  const norm = normalizePlanName(planName);
+  return PLAN_CONFIG[norm]?.scanLocks || PLAN_CONFIG[PLAN_NAMES.BASIC].scanLocks;
+};
+
+export const isSalesScannerLocked = (planName, totalSales = 0) => {
+  const locks = getScanLocks(planName);
+  if (locks.sales) return true;
+  if (locks.salesLimit != null) {
+    return Number(totalSales || 0) >= Number(locks.salesLimit);
+  }
+  return false;
+};
+
+export const isPurchaseScannerLocked = (planName) => {
+  return Boolean(getScanLocks(planName).purchase);
+};
+
+export const isProductScannerLocked = (planName) => {
+  return Boolean(getScanLocks(planName).product);
+};
+
+/**
  * Feature Lock: Can user add an inventory item?
  * When subscription is expired, adding new items is locked.
  * Basic: up to 10 items.
- * Premium: up to 200 items.
- * Pro: unlimited (-1).
+ * Partner: up to 50 items.
+ * Premium: up to 100 items.
+ * Pro: up to 200 items.
  */
 export const canAddInventoryItem = (currentCount, planName, isExpired = false) => {
   if (isExpired) return false;

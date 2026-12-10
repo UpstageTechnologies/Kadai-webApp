@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { collection, onSnapshot } from "firebase/firestore";
 import { db, auth } from "../utils/firebase";
 import {
@@ -99,6 +99,7 @@ export default function WasteManagement({
   // Waste Modal States
   const [showLogModal, setShowLogModal] = useState(false);
   const [savingWaste, setSavingWaste] = useState(false);
+  const savingWasteLockRef = useRef(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [successToast, setSuccessToast] = useState("");
 
@@ -566,6 +567,7 @@ export default function WasteManagement({
   // Handle Log Waste Submission
   const handleLogWasteSubmit = async (e) => {
     e.preventDefault();
+    if (savingWasteLockRef.current || savingWaste) return;
     setErrorMessage("");
 
     if (!selectedItemId) {
@@ -590,6 +592,7 @@ export default function WasteManagement({
       return;
     }
 
+    savingWasteLockRef.current = true;
     setSavingWaste(true);
     try {
       const itemType =
@@ -634,6 +637,8 @@ export default function WasteManagement({
       console.error("Error logging waste:", err);
       setErrorMessage(err.message || "Failed to log waste record.");
       setSavingWaste(false);
+    } finally {
+      savingWasteLockRef.current = false;
     }
   };
 
@@ -848,19 +853,6 @@ export default function WasteManagement({
           >
             <span>🖨️ Print Report</span>
           </button>
-
-          {!isWasteView && (
-            <button
-              type="button"
-              onClick={() => {
-                setProfitError("");
-                setShowProfitModal(true);
-              }}
-              style={styles.profitPrimaryBtn}
-            >
-              <span>+ Log Sale / Profit</span>
-            </button>
-          )}
 
           {!isProfitLossView && (
             <button
@@ -1145,7 +1137,7 @@ export default function WasteManagement({
             </>
           ) : (
             <div style={{ fontSize: "12px", color: "#64748b", marginTop: "6px" }}>
-              Record a POS bill or tap <strong>+ Log Sale / Profit</strong> to visualize your Revenue vs. Cost vs. Waste breakdown.
+              Record a POS bill to visualize your Revenue vs. Cost vs. Waste breakdown.
             </div>
           )}
         </div>
@@ -1330,16 +1322,6 @@ export default function WasteManagement({
               </button>
               <button
                 type="button"
-                onClick={() => setActiveLedgerTab("daily_trend")}
-                style={{
-                  ...styles.ledgerTabBtn,
-                  ...(effectiveLedgerTab === "daily_trend" ? styles.ledgerTabBtnActive : {}),
-                }}
-              >
-                📉 Daily Net Profit vs. Waste
-              </button>
-              <button
-                type="button"
                 onClick={() => setActiveLedgerTab("sales")}
                 style={{
                   ...styles.ledgerTabBtn,
@@ -1398,18 +1380,8 @@ export default function WasteManagement({
               <p style={{ fontSize: "13px", color: "#64748b", margin: "6px 0 16px" }}>
                 Sales billed in POS appear here automatically, or record a sale/waste entry directly.
               </p>
-              <div style={{ display: "flex", gap: "10px", justifyContent: "center", flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setProfitError("");
-                    setShowProfitModal(true);
-                  }}
-                  style={styles.profitPrimaryBtn}
-                >
-                  + Log Sale / Profit
-                </button>
-                {!isProfitLossView && (
+              {!isProfitLossView && (
+                <div style={{ display: "flex", gap: "10px", justifyContent: "center", flexWrap: "wrap" }}>
                   <button
                     type="button"
                     onClick={() => {
@@ -1420,8 +1392,8 @@ export default function WasteManagement({
                   >
                     + Log Wastage Now
                   </button>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           ) : (
             <div style={{ overflowX: "auto" }}>
@@ -1485,18 +1457,8 @@ export default function WasteManagement({
                 No sales / profit records found
               </div>
               <p style={{ fontSize: "13px", color: "#64748b", margin: "6px 0 16px" }}>
-                POS checkout bills sync here automatically. You can also tap &quot;+ Log Sale / Profit&quot; to record an entry.
+                POS checkout bills sync here automatically.
               </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setProfitError("");
-                  setShowProfitModal(true);
-                }}
-                style={styles.profitPrimaryBtn}
-              >
-                + Log Sale / Profit
-              </button>
             </div>
           ) : (
             <div style={{ overflowX: "auto" }}>

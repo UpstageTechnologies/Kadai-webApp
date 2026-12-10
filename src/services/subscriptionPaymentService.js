@@ -2,11 +2,11 @@ import { auth, functions } from "../utils/firebase";
 import { httpsCallable } from "firebase/functions";
 
 /**
- * Creates a server-side Razorpay Order for Premium or Pro subscription plans
+ * Creates a server-side Razorpay Order for Partner, Premium, or Pro subscription plans
  * using Firebase Cloud Functions callable SDK (httpsCallable).
  *
  * @param {Object} params
- * @param {string} params.plan - "Premium" | "Pro"
+ * @param {string} params.plan - "Partner" | "Premium" | "Pro"
  * @param {string} params.cycle - "monthly" | "yearly"
  * @returns {Promise<{ orderId: string, amount: number, currency: string, keyId: string, plan: string, cycle: string }>}
  */

@@ -17,7 +17,6 @@ import {
   rejectOnlineOrder,
   toggleShopDoorDelivery,
   getPickupWhatsAppUrl,
-  getDeliveryBoyWhatsAppUrl,
   createSimulatedOnlineOrder,
 } from "../utils/onlineOrderService";
 import { playNotificationSound, getOrderClassification } from "../utils/restaurantOrderService";
@@ -135,7 +134,7 @@ export default function OnlineOrders({
         orderToAssign?.masterUid ||
         "";
 
-      const { finalStaffName, finalStaffPhone } = await assignDeliveryBoyToOnlineOrder({
+      const { finalStaffName, autoCreatedStaff } = await assignDeliveryBoyToOnlineOrder({
         db,
         uid: sellerUid,
         order: orderToAssign,
@@ -148,19 +147,16 @@ export default function OnlineOrders({
       });
 
       playNotificationSound("foodReady");
-      showToast(`🛵 Order #${orderToAssign.orderId || orderToAssign.id.slice(-6)} assigned to ${finalStaffName}!`);
+      const credSuffix = autoCreatedStaff
+        ? ` (Delivery App ID: ${autoCreatedStaff.staffId}, Pass: ${autoCreatedStaff.password})`
+        : "";
+      showToast(
+        `🛵 Order #${orderToAssign.orderId || orderToAssign.id.slice(-6)} dispatched to ${finalStaffName} in Delivery App!${credSuffix}`
+      );
       setAssignModalOpen(false);
       setOrderToAssign(null);
       setCustomBoyName("");
       setCustomBoyPhone("");
-
-      // Offer WhatsApp dispatch to delivery boy
-      if (finalStaffPhone) {
-        const waUrl = getDeliveryBoyWhatsAppUrl(orderToAssign, finalStaffPhone, shopProfile);
-        if (waUrl && window.confirm(`Open WhatsApp to send delivery details to ${finalStaffName}?`)) {
-          window.open(waUrl, "_blank");
-        }
-      }
     } catch (e) {
       showToast(e.message || "Failed to assign delivery boy", false);
     } finally {
@@ -723,7 +719,19 @@ export default function OnlineOrders({
                           <div>
                             <div style={{ fontWeight: "700", fontSize: "12px", color: order.deliveryStatus === "rejected" ? "#b91c1c" : "#15803d" }}>
                               Delivery Boy: {order.assignedDeliveryBoyName}
-                              {order.deliveryStatus === "accepted" ? " (Accepted)" : order.deliveryStatus === "assigned" ? " (Dispatched)" : ""}
+                              {order.deliveryStatus === "accepted"
+                                ? " (Accepted)"
+                                : order.deliveryStatus === "collected"
+                                ? " (Picked Up)"
+                                : order.deliveryStatus === "on_the_way"
+                                ? " (On the Way)"
+                                : order.deliveryStatus === "delivered"
+                                ? " (Delivered)"
+                                : order.deliveryStatus === "rejected"
+                                ? " (Declined)"
+                                : order.deliveryStatus === "assigned"
+                                ? " (Dispatched to App)"
+                                : ""}
                             </div>
                             {order.assignedDeliveryBoyPhone && (
                               <div style={{ fontSize: "11px", color: "#64748b" }}>

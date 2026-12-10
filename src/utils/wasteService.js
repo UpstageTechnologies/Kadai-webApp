@@ -244,7 +244,7 @@ export async function logWasteRecord({
   const wasteColRef = collection(db, "users", uid, "waste_records");
   const wasteDocRef = doc(wasteColRef);
   const expiredColRef = collection(db, "users", uid, "expired_products");
-  const expiredDocRef = doc(expiredColRef);
+  const expiredDocRef = doc(expiredColRef, wasteDocRef.id);
 
   return await runTransaction(db, async (transaction) => {
     const itemSnap = await transaction.get(itemRef);
@@ -376,6 +376,34 @@ export function subscribeWasteRecords(db, uid, onData, onError) {
   let wasteList = [];
   let expiredList = [];
 
+  const getCreatedAtKey = (rec) => {
+    const ts = rec?.createdAt;
+    if (ts && typeof ts.seconds === "number") {
+      return `ts:${ts.seconds}:${ts.nanoseconds || 0}`;
+    }
+    if (rec?.parsedDate instanceof Date && !isNaN(rec.parsedDate.getTime())) {
+      return `ms:${rec.parsedDate.getTime()}`;
+    }
+    return "";
+  };
+
+  const isDuplicateOfWasteRecord = (e) => {
+    const eTime = getCreatedAtKey(e);
+    if (!eTime) return false;
+    const eItem = String(e.itemId || e.productId || e.productName || "").trim();
+    const eQty = Number(e.wastedQuantity || e.expiredQuantity || 0);
+    const eLoss = Number(e.totalLoss || 0);
+    const eReason = String(e.reason || "").trim();
+    return wasteList.some((w) => {
+      if (getCreatedAtKey(w) !== eTime) return false;
+      const wItem = String(w.itemId || w.productId || w.productName || "").trim();
+      const wQty = Number(w.wastedQuantity || w.expiredQuantity || 0);
+      const wLoss = Number(w.totalLoss || 0);
+      const wReason = String(w.reason || "").trim();
+      return wItem === eItem && wQty === eQty && wLoss === eLoss && wReason === eReason;
+    });
+  };
+
   const mergeAndEmit = () => {
     const map = new Map();
 
@@ -384,9 +412,9 @@ export function subscribeWasteRecords(db, uid, onData, onError) {
       map.set(w.id, w);
     }
 
-    // Add legacy expired records if not already present
+    // Add legacy expired records if not already present (and not a dual-write duplicate)
     for (const e of expiredList) {
-      if (!map.has(e.id)) {
+      if (!map.has(e.id) && !isDuplicateOfWasteRecord(e)) {
         map.set(e.id, {
           ...e,
           wastedQuantity: e.wastedQuantity || e.expiredQuantity || 0,

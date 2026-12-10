@@ -73,15 +73,37 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
       priceMonthly: 0,
       priceYearly: 0,
       days: 365,
+      isYearlyOnly: true,
       color: PLAN_CONFIG[PLAN_NAMES.BASIC].color,
       badge: "Free Forever",
       badgeColor: "#6366f1",
       features: [
-        { text: "Unlimited Barcode Scans", included: true },
+        { text: "Sales Scanner Unlocks Up To 10 Sales", included: true },
+        { text: "Manual Sales After 10 Sales", included: true },
         { text: "Inventory Limit: Max 10 Items", included: true },
-        { text: "Sales & Purchase Limit: Max 10", included: true },
-        { text: "Reports: Last 1 Month Only", included: true },
+        { text: "Max 10 Purchases Only", included: true },
+        { text: "Journal Reports: Last 1 Month Only", included: true },
         { text: "Hold Bill & Split Tender", included: false },
+        { text: "Priority Support & Multi-device", included: false },
+      ],
+    },
+    {
+      name: PLAN_NAMES.PARTNER,
+      displayName: "Partner",
+      tagline: "Ideal for small shops with manual billing",
+      priceMonthly: 299,
+      priceYearly: 299,
+      daysMonthly: 30,
+      isMonthlyOnly: true,
+      color: PLAN_CONFIG[PLAN_NAMES.PARTNER].color,
+      badge: "🤝 Starter Partner",
+      badgeColor: "#0ea5e9",
+      features: [
+        { text: "Unlimited Manual Sales", included: true },
+        { text: "Purchase Scan: Max 50 Products", included: true },
+        { text: "Inventory Limit: Max 50 Items", included: true },
+        { text: "Journal Reports: Last 1 Month Only", included: true },
+        { text: "Sales Scanner Locked", included: false },
         { text: "Priority Support & Multi-device", included: false },
       ],
     },
@@ -98,9 +120,9 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
       badgeColor: "#10b981",
       features: [
         { text: "Unlimited Barcode Scans", included: true },
-        { text: "Inventory Limit: Up to 200 Items", included: true },
-        { text: "Purchases & Orders: Up to 200", included: true },
-        { text: "Reports: Last 3 Months", included: true },
+        { text: "Inventory Limit: Max 100 Items", included: true },
+        { text: "Max 100 Purchases Only", included: true },
+        { text: "Journal Reports: Last 3 Months", included: true },
         { text: "Hold Bill & Custom Receipt Print", included: true },
         { text: "Direct WhatsApp Invoicing", included: true },
       ],
@@ -118,9 +140,9 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
       badgeColor: "#f59e0b",
       features: [
         { text: "Unlimited Barcode Scans", included: true },
-        { text: "Unlimited Inventory Storage (No Cap)", included: true },
-        { text: "Unlimited Orders & Purchases", included: true },
-        { text: "Reports: All Time (Unlimited History)", included: true },
+        { text: "Inventory Limit: Max 200 Items", included: true },
+        { text: "Max 200 Purchases Only", included: true },
+        { text: "Unlimited Journal Reports (All Time)", included: true },
         { text: "Speed Dial & Restaurant Kitchen POS", included: true },
         { text: "Dedicated Priority 24/7 Support", included: true },
       ],
@@ -136,16 +158,23 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
       return;
     }
 
+    const effectiveCycle =
+      planItem.name === PLAN_NAMES.BASIC
+        ? BILLING_CYCLES.YEARLY
+        : planItem.isMonthlyOnly
+        ? BILLING_CYCLES.MONTHLY
+        : billingCycle;
+
     // Check if user is already actively on this plan with the same cycle
     const isSamePlan = currentPlan.toLowerCase() === planItem.name.toLowerCase();
-    const isSameCycle = userCycle === billingCycle;
+    const isSameCycle = userCycle === effectiveCycle;
     if (isSamePlan && isSameCycle && !isExpired && planItem.name === PLAN_NAMES.BASIC) {
       alert(`You are currently on the active ${planItem.name} plan.`);
       return;
     }
 
     isSubscribingRef.current = true;
-    const planKey = `${planItem.name}-${billingCycle}`;
+    const planKey = `${planItem.name}-${effectiveCycle}`;
     setProcessingPlanKey(planKey);
     setIsProcessing(true);
 
@@ -196,12 +225,12 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
       return;
     }
 
-    // 2. PAID PLANS (PREMIUM & PRO) VIA RAZORPAY SERVER-SIDE ARCHITECTURE
+    // 2. PAID PLANS (PARTNER, PREMIUM & PRO) VIA RAZORPAY SERVER-SIDE ARCHITECTURE
     try {
       // Step A: Request server-side Razorpay Order from Cloud Function
       const orderResult = await createSubscriptionOrder({
         plan: planItem.name,
-        cycle: billingCycle,
+        cycle: effectiveCycle,
       });
 
       const { orderId, amount, currency, keyId } = orderResult;
@@ -225,7 +254,7 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
         amount: amount,
         currency: currency || "INR",
         name: storeDisplayName,
-        description: `${planItem.displayName} (${billingCycle === BILLING_CYCLES.YEARLY ? "Yearly" : "Monthly"}) Subscription`,
+        description: `${planItem.displayName} (${effectiveCycle === BILLING_CYCLES.YEARLY ? "Yearly" : "Monthly"}) Subscription`,
         order_id: orderId,
         image: userData?.profileImage || userData?.shopLogo || "https://upstageindia.com/favicon.svg",
         prefill: {
@@ -236,7 +265,7 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
         notes: {
           uid: currentUid,
           plan: planItem.name,
-          cycle: billingCycle,
+          cycle: effectiveCycle,
           platform: "kadai_web",
         },
         theme: {
@@ -268,7 +297,7 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
             setSuccessModal({
               show: true,
               planName: planItem.displayName,
-              cycle: billingCycle,
+              cycle: effectiveCycle,
               expiry: verifyResult.expiry,
             });
           } catch (verifyErr) {
@@ -324,6 +353,7 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
     const p = normalizePlanName(plan);
     if (p === PLAN_NAMES.PRO) return "#f59e0b";
     if (p === PLAN_NAMES.PREMIUM) return "#10b981";
+    if (p === PLAN_NAMES.PARTNER) return "#0ea5e9";
     return "#6366f1";
   };
 
@@ -436,13 +466,21 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
       {/* Plan Cards Grid */}
       <div style={styles.grid}>
         {plans.map((plan) => {
+          const effectiveCycle =
+            plan.name === PLAN_NAMES.BASIC
+              ? BILLING_CYCLES.YEARLY
+              : plan.isMonthlyOnly
+              ? BILLING_CYCLES.MONTHLY
+              : billingCycle;
+
           const isCurrentActivePlan =
             currentPlan.toLowerCase() === plan.name.toLowerCase() &&
-            (plan.name === PLAN_NAMES.BASIC || userCycle === billingCycle);
+            (plan.name === PLAN_NAMES.BASIC || plan.isMonthlyOnly || userCycle === billingCycle);
 
           const isMatchingPlanName = currentPlan.toLowerCase() === plan.name.toLowerCase();
-          const price = billingCycle === BILLING_CYCLES.YEARLY ? plan.priceYearly : plan.priceMonthly;
-          const planKey = `${plan.name}-${billingCycle}`;
+          const price =
+            effectiveCycle === BILLING_CYCLES.YEARLY ? plan.priceYearly : plan.priceMonthly;
+          const planKey = `${plan.name}-${effectiveCycle}`;
           const isThisPlanProcessing = isProcessing && processingPlanKey === planKey;
 
           let btnText;
@@ -497,7 +535,13 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
                 <span style={styles.currencySymbol}>₹</span>
                 <span style={styles.priceAmount}>{price.toLocaleString("en-IN")}</span>
                 <span style={styles.pricePeriod}>
-                  {plan.name === PLAN_NAMES.BASIC ? "/ year" : billingCycle === BILLING_CYCLES.YEARLY ? "/ year" : "/ month"}
+                  {plan.name === PLAN_NAMES.BASIC
+                    ? "/ year"
+                    : plan.isMonthlyOnly
+                    ? "/ month • 30 Days"
+                    : effectiveCycle === BILLING_CYCLES.YEARLY
+                    ? "/ year"
+                    : "/ month"}
                 </span>
               </div>
 
@@ -633,7 +677,7 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
 const styles = {
   container: {
     padding: "24px 32px 48px",
-    maxWidth: "1280px",
+    maxWidth: "1360px",
     margin: "0 auto",
     fontFamily: "system-ui, -apple-system, sans-serif",
     color: "#0f172a",
@@ -780,8 +824,8 @@ const styles = {
   },
   grid: {
     display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))",
-    gap: "24px",
+    gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))",
+    gap: "20px",
     marginBottom: "48px",
   },
   card: {

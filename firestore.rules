@@ -77,12 +77,20 @@ service cloud.firestore {
 
     /* ================= DELIVERY ORDERS ================= */
     match /delivery_orders/{orderId} {
-      allow read: if request.auth != null;
+      allow read: if request.auth != null || (
+        resource != null &&
+        resource.data.shopId is string &&
+        isActiveShopStaff(resource.data.shopId, resource.data.get("assignedStaffId", ""))
+      );
       allow create: if request.auth != null && (
         request.resource.data.shopId == request.auth.uid ||
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == "master"
       );
-      allow update: if request.auth != null;
+      allow update: if request.auth != null || (
+        resource != null &&
+        resource.data.shopId is string &&
+        isActiveShopStaff(resource.data.shopId, resource.data.get("assignedStaffId", ""))
+      );
       allow delete: if false;
     }
 
@@ -182,7 +190,10 @@ service cloud.firestore {
       /* Shop-Level Delivery Orders */
       match /delivery_orders/{orderId} {
         allow read: if true;
-        allow create, update: if request.auth != null;
+        allow create, update: if request.auth != null || isActiveShopStaff(
+          userId,
+          request.resource.data.get("assignedStaffId", "")
+        );
         allow delete: if false;
       }
 
@@ -631,7 +642,13 @@ service cloud.firestore {
       allow delete: if false;
 
       match /orders/{orderId} {
-        allow create, read, update: if request.auth != null;
+        allow create, read: if request.auth != null;
+        allow update: if request.auth != null || (
+          resource != null &&
+          resource.data.get("shopId", "") is string &&
+          resource.data.get("assignedDeliveryBoyId", "") != "" &&
+          isActiveShopStaff(resource.data.get("shopId", ""), resource.data.get("assignedDeliveryBoyId", ""))
+        );
         allow delete: if false;
       }
       match /cart/{cartDocId} {
