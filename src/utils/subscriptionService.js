@@ -11,7 +11,10 @@
 
 export const PLAN_NAMES = {
   BASIC: "Basic",
-  PARTNER: "Partner",
+  PARTNER: "Partner Basic",
+  PARTNER_BASIC: "Partner Basic",
+  PARTNER_PREMIUM: "Partner Premium",
+  PARTNER_PRO: "Partner Pro",
   PREMIUM: "Premium",
   PRO: "Pro",
 };
@@ -50,8 +53,8 @@ export const PLAN_CONFIG = {
       "Journal Reports: Last 1 Month Only",
     ],
   },
-  [PLAN_NAMES.PARTNER]: {
-    name: "Partner",
+  [PLAN_NAMES.PARTNER_BASIC]: {
+    name: "Partner Basic",
     color: "#0ea5e9",
     prices: {
       monthly: 299,
@@ -72,10 +75,67 @@ export const PLAN_CONFIG = {
     },
     features: [
       "Unlimited Manual Sales",
-      "Sales Scanner Locked",
       "Purchase Scan: Max 50 Products",
       "Inventory Limit: Max 50 Items",
       "Journal Reports: Last 1 Month Only",
+    ],
+  },
+  [PLAN_NAMES.PARTNER_PREMIUM]: {
+    name: "Partner Premium",
+    color: "#10b981",
+    prices: {
+      monthly: 499,
+    },
+    days: {
+      monthly: 30,
+    },
+    limits: {
+      inventoryLimit: 100,
+      purchaseLimit: 100,
+      reportLimitMonths: 6,
+    },
+    scanLocks: {
+      sales: false,
+      purchase: false,
+      product: false,
+      salesLimit: null,
+    },
+    features: [
+      "Unlimited Manual Sales & Sales Scanner",
+      "Purchase Scan: Max 100 Products",
+      "Inventory Limit: Max 100 Items",
+      "Journal Reports: Last 6 Months + PDF Export",
+      "Hold Bill & Custom Receipt Print",
+      "Direct WhatsApp Invoicing",
+    ],
+  },
+  [PLAN_NAMES.PARTNER_PRO]: {
+    name: "Partner Pro",
+    color: "#f59e0b",
+    prices: {
+      monthly: 1999,
+    },
+    days: {
+      monthly: 30,
+    },
+    limits: {
+      inventoryLimit: 200,
+      purchaseLimit: 200,
+      reportLimitMonths: -1, // Unlimited
+    },
+    scanLocks: {
+      sales: false,
+      purchase: false,
+      product: false,
+      salesLimit: null,
+    },
+    features: [
+      "Unlimited Manual Sales",
+      "Purchase Scan: Max 200 Products",
+      "Inventory Limit: Max 200 Items",
+      "Journal Reports: Unlimited History + GST / Profit & Loss Reports",
+      "Custom Store Branding on Receipts & Invoices",
+      "24/7 Priority Partner Support",
     ],
   },
   [PLAN_NAMES.PREMIUM]: {
@@ -141,15 +201,28 @@ export const PLAN_CONFIG = {
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 /**
- * Normalizes plan name string to standard casing ("Basic" | "Partner" | "Premium" | "Pro").
+ * Normalizes plan name string to standard casing.
  */
 export const normalizePlanName = (rawPlan) => {
   if (!rawPlan || typeof rawPlan !== "string") return PLAN_NAMES.BASIC;
   const lower = rawPlan.trim().toLowerCase();
-  if (lower.includes("partner")) return PLAN_NAMES.PARTNER;
+  if (lower.includes("partner")) {
+    if (lower.includes("pro")) return PLAN_NAMES.PARTNER_PRO;
+    if (lower.includes("premium")) return PLAN_NAMES.PARTNER_PREMIUM;
+    return PLAN_NAMES.PARTNER_BASIC;
+  }
   if (lower.includes("premium")) return PLAN_NAMES.PREMIUM;
   if (lower.includes("pro")) return PLAN_NAMES.PRO;
   return PLAN_NAMES.BASIC;
+};
+
+export const isPartnerPlan = (planName) => {
+  const norm = normalizePlanName(planName);
+  return (
+    norm === PLAN_NAMES.PARTNER_BASIC ||
+    norm === PLAN_NAMES.PARTNER_PREMIUM ||
+    norm === PLAN_NAMES.PARTNER_PRO
+  );
 };
 
 /**
@@ -258,17 +331,17 @@ export const canAddInventoryItem = (currentCount, planName, isExpired = false) =
 
 /**
  * Feature Lock: Can user access a journal entry / report from a given date?
- * Pro: Unlimited history.
- * Basic & Premium: Up to 1 month back from today.
+ * Pro & Partner Pro: Unlimited history.
+ * Other plans: Based on plan's reportLimitMonths (1 / 3 / 6 months).
  * Expired: Locked.
  */
 export const canAccessReportForDate = (dateOrTimestamp, planName, isExpired = false, currentTimestamp = Date.now()) => {
   if (isExpired) return false;
-  const norm = normalizePlanName(planName);
-  if (norm === PLAN_NAMES.PRO) return true;
+  const limits = getPlanLimits(planName);
+  if (limits.reportLimitMonths === -1) return true;
 
-  // For Basic and Premium, maximum allowed is 30 days (1 month)
-  const oneMonthAgo = currentTimestamp - (30 * ONE_DAY_MS);
+  const allowedDays = Math.max(1, Number(limits.reportLimitMonths) || 1) * 30;
+  const cutoffTime = currentTimestamp - (allowedDays * ONE_DAY_MS);
   const targetTime = dateOrTimestamp instanceof Date
     ? dateOrTimestamp.getTime()
     : typeof dateOrTimestamp === "number"
@@ -276,7 +349,7 @@ export const canAccessReportForDate = (dateOrTimestamp, planName, isExpired = fa
     : new Date(dateOrTimestamp).getTime();
 
   if (isNaN(targetTime)) return true;
-  return targetTime >= oneMonthAgo;
+  return targetTime >= cutoffTime;
 };
 
 /**

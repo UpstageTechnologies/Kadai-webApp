@@ -10,6 +10,7 @@ import {
   PLAN_CONFIG,
   BILLING_CYCLES,
   normalizePlanName,
+  isPartnerPlan,
   calculateNewExpiry,
   formatExpiryDate,
   getPlanLimits,
@@ -25,12 +26,14 @@ function generateShopUid(uid) {
 
 export default function Subscription({ onBack, onSubscriptionUpdated, inventoryCount = 0 }) {
   const [userData, setUserData] = useState(null);
-  const [billingCycle, setBillingCycle] = useState(BILLING_CYCLES.MONTHLY);
+  const [activeSection, setActiveSection] = useState(BILLING_CYCLES.MONTHLY);
   const [isProcessing, setIsProcessing] = useState(false);
   const [processingPlanKey, setProcessingPlanKey] = useState(null);
   const [successModal, setSuccessModal] = useState({ show: false, planName: "", cycle: "", expiry: null });
   const [approvalModal, setApprovalModal] = useState(false);
   const isSubscribingRef = useRef(false);
+  const hasInitializedSectionRef = useRef(false);
+  const billingCycle = activeSection === BILLING_CYCLES.YEARLY ? BILLING_CYCLES.YEARLY : BILLING_CYCLES.MONTHLY;
 
   const currentUid = auth.currentUser?.uid || localStorage.getItem("uid");
 
@@ -44,8 +47,14 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
         if (userSnap.exists()) {
           const data = userSnap.data();
           setUserData(data);
-          if (data.subscriptionCycle === BILLING_CYCLES.YEARLY) {
-            setBillingCycle(BILLING_CYCLES.YEARLY);
+          if (!hasInitializedSectionRef.current) {
+            hasInitializedSectionRef.current = true;
+            const rawPlan = data.userPlan || data.subscriptionPlan || data.plan;
+            if (isPartnerPlan(rawPlan)) {
+              setActiveSection("partner");
+            } else if (data.subscriptionCycle === BILLING_CYCLES.YEARLY) {
+              setActiveSection(BILLING_CYCLES.YEARLY);
+            }
           }
         }
       },
@@ -65,7 +74,7 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
   const formattedExpiry = userSub.formattedExpiry;
   const shopUid = userData?.customShopUid || (currentUid ? `UID-${currentUid.substring(0, 6).toUpperCase()}` : "N/A");
 
-  const plans = [
+  const standardPlans = [
     {
       name: PLAN_NAMES.BASIC,
       displayName: "Basic",
@@ -84,26 +93,6 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
         { text: "Max 10 Purchases Only", included: true },
         { text: "Journal Reports: Last 1 Month Only", included: true },
         { text: "Hold Bill & Split Tender", included: false },
-        { text: "Priority Support & Multi-device", included: false },
-      ],
-    },
-    {
-      name: PLAN_NAMES.PARTNER,
-      displayName: "Partner",
-      tagline: "Ideal for small shops with manual billing",
-      priceMonthly: 299,
-      priceYearly: 299,
-      daysMonthly: 30,
-      isMonthlyOnly: true,
-      color: PLAN_CONFIG[PLAN_NAMES.PARTNER].color,
-      badge: "🤝 Starter Partner",
-      badgeColor: "#0ea5e9",
-      features: [
-        { text: "Unlimited Manual Sales", included: true },
-        { text: "Purchase Scan: Max 50 Products", included: true },
-        { text: "Inventory Limit: Max 50 Items", included: true },
-        { text: "Journal Reports: Last 1 Month Only", included: true },
-        { text: "Sales Scanner Locked", included: false },
         { text: "Priority Support & Multi-device", included: false },
       ],
     },
@@ -148,6 +137,74 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
       ],
     },
   ];
+
+  const partnerPlans = [
+    {
+      name: PLAN_NAMES.PARTNER_BASIC,
+      orderPlan: "Partner",
+      displayName: "Partner Basic",
+      priceMonthly: 299,
+      priceYearly: 299,
+      daysMonthly: 30,
+      isMonthlyOnly: true,
+      isPartnerPlan: true,
+      color: PLAN_CONFIG[PLAN_NAMES.PARTNER_BASIC].color,
+      badge: "🤝 Starter Partner",
+      badgeColor: "#0ea5e9",
+      features: [
+        { text: "Unlimited Manual Sales", included: true },
+        { text: "Purchase Scan: Max 50 Products", included: true },
+        { text: "Inventory Limit: Max 50 Items", included: true },
+        { text: "Journal Reports: Last 1 Month Only", included: true },
+        { text: "Hold Bill & WhatsApp Invoicing", included: false },
+        { text: "Priority Support & Multi-device", included: false },
+      ],
+    },
+    {
+      name: PLAN_NAMES.PARTNER_PREMIUM,
+      orderPlan: "Premium",
+      displayName: "Partner Premium",
+      priceMonthly: 499,
+      priceYearly: 499,
+      daysMonthly: 30,
+      isMonthlyOnly: true,
+      isPartnerPlan: true,
+      color: PLAN_CONFIG[PLAN_NAMES.PARTNER_PREMIUM].color,
+      badge: "🌟 Most Popular",
+      badgeColor: "#10b981",
+      features: [
+        { text: "Unlimited Manual Sales & Sales Scanner", included: true },
+        { text: "Purchase Scan: Max 100 Products", included: true },
+        { text: "Inventory Limit: Max 100 Items", included: true },
+        { text: "Journal Reports: Last 6 Months + PDF Export", included: true },
+        { text: "Hold Bill & Custom Receipt Print", included: true },
+        { text: "Direct WhatsApp Invoicing", included: true },
+      ],
+    },
+    {
+      name: PLAN_NAMES.PARTNER_PRO,
+      orderPlan: "Pro",
+      displayName: "Partner Pro",
+      priceMonthly: 1999,
+      priceYearly: 1999,
+      daysMonthly: 30,
+      isMonthlyOnly: true,
+      isPartnerPlan: true,
+      color: PLAN_CONFIG[PLAN_NAMES.PARTNER_PRO].color,
+      badge: "🚀 Ultimate Growth",
+      badgeColor: "#f59e0b",
+      features: [
+        { text: "Unlimited Manual Sales", included: true },
+        { text: "Purchase Scan: Max 200 Products", included: true },
+        { text: "Inventory Limit: Max 200 Items", included: true },
+        { text: "Journal Reports: Unlimited History + GST / Profit & Loss Reports", included: true },
+        { text: "Custom Store Branding on Receipts & Invoices", included: true },
+        { text: "24/7 Priority Partner Support", included: true },
+      ],
+    },
+  ];
+
+  const displayedPlans = activeSection === "partner" ? partnerPlans : standardPlans;
 
   // Subscribe / Upgrade / Renew Handler
   const handleSelectPlan = async (planItem) => {
@@ -227,9 +284,11 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
 
     // 2. PAID PLANS (PARTNER, PREMIUM & PRO) VIA RAZORPAY SERVER-SIDE ARCHITECTURE
     try {
+      const orderPlan = planItem.orderPlan || planItem.name;
+
       // Step A: Request server-side Razorpay Order from Cloud Function
       const orderResult = await createSubscriptionOrder({
-        plan: planItem.name,
+        plan: orderPlan,
         cycle: effectiveCycle,
       });
 
@@ -265,6 +324,7 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
         notes: {
           uid: currentUid,
           plan: planItem.name,
+          orderPlan,
           cycle: effectiveCycle,
           platform: "kadai_web",
         },
@@ -290,6 +350,20 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
 
             if (!verifyResult || !verifyResult.success || verifyResult.status !== "ACTIVATED") {
               throw new Error("Server payment verification could not confirm activation.");
+            }
+
+            if (planItem.isPartnerPlan) {
+              const partnerLimits = getPlanLimits(planItem.name);
+              await updateDoc(doc(db, "users", currentUid), {
+                userPlan: planItem.name,
+                subscriptionPlan: planItem.name,
+                subscriptionCycle: effectiveCycle,
+                subscriptionDays: 30,
+                inventoryLimit: partnerLimits.inventoryLimit,
+                purchaseLimit: partnerLimits.purchaseLimit,
+                reportLimitMonths: partnerLimits.reportLimitMonths,
+                lastUpdated: serverTimestamp(),
+              });
             }
 
             if (onSubscriptionUpdated) await onSubscriptionUpdated();
@@ -351,9 +425,9 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
 
   const getPlanBadgeColor = (plan) => {
     const p = normalizePlanName(plan);
-    if (p === PLAN_NAMES.PRO) return "#f59e0b";
-    if (p === PLAN_NAMES.PREMIUM) return "#10b981";
-    if (p === PLAN_NAMES.PARTNER) return "#0ea5e9";
+    if (p === PLAN_NAMES.PRO || p === PLAN_NAMES.PARTNER_PRO) return "#f59e0b";
+    if (p === PLAN_NAMES.PREMIUM || p === PLAN_NAMES.PARTNER_PREMIUM) return "#10b981";
+    if (p === PLAN_NAMES.PARTNER_BASIC || p === PLAN_NAMES.PARTNER) return "#0ea5e9";
     return "#6366f1";
   };
 
@@ -436,36 +510,46 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
         </div>
       </div>
 
-      {/* Billing Cycle Toggle */}
+      {/* Billing Cycle & Partner Section Toggle */}
       <div style={styles.toggleWrapper}>
         <div style={styles.toggleContainer}>
           <button
-            onClick={() => setBillingCycle(BILLING_CYCLES.MONTHLY)}
+            onClick={() => setActiveSection(BILLING_CYCLES.MONTHLY)}
             style={{
               ...styles.toggleBtn,
-              backgroundColor: billingCycle === BILLING_CYCLES.MONTHLY ? "#fc8019" : "transparent",
-              color: billingCycle === BILLING_CYCLES.MONTHLY ? "#ffffff" : "#64748b",
+              backgroundColor: activeSection === BILLING_CYCLES.MONTHLY ? "#fc8019" : "transparent",
+              color: activeSection === BILLING_CYCLES.MONTHLY ? "#ffffff" : "#64748b",
             }}
           >
             Monthly Billing
           </button>
           <button
-            onClick={() => setBillingCycle(BILLING_CYCLES.YEARLY)}
+            onClick={() => setActiveSection(BILLING_CYCLES.YEARLY)}
             style={{
               ...styles.toggleBtn,
-              backgroundColor: billingCycle === BILLING_CYCLES.YEARLY ? "#fc8019" : "transparent",
-              color: billingCycle === BILLING_CYCLES.YEARLY ? "#ffffff" : "#64748b",
+              backgroundColor: activeSection === BILLING_CYCLES.YEARLY ? "#fc8019" : "transparent",
+              color: activeSection === BILLING_CYCLES.YEARLY ? "#ffffff" : "#64748b",
             }}
           >
             Yearly Billing
             <span style={styles.discountPill}>Save ~17% (2 Mo Free!)</span>
+          </button>
+          <button
+            onClick={() => setActiveSection("partner")}
+            style={{
+              ...styles.toggleBtn,
+              backgroundColor: activeSection === "partner" ? "#fc8019" : "transparent",
+              color: activeSection === "partner" ? "#ffffff" : "#64748b",
+            }}
+          >
+            Partner Plan
           </button>
         </div>
       </div>
 
       {/* Plan Cards Grid */}
       <div style={styles.grid}>
-        {plans.map((plan) => {
+        {displayedPlans.map((plan) => {
           const effectiveCycle =
             plan.name === PLAN_NAMES.BASIC
               ? BILLING_CYCLES.YEARLY
@@ -528,7 +612,7 @@ export default function Subscription({ onBack, onSubscriptionUpdated, inventoryC
 
               <div style={styles.cardHeader}>
                 <h3 style={{ ...styles.cardTitle, color: plan.color }}>{plan.displayName}</h3>
-                <p style={styles.cardTagline}>{plan.tagline}</p>
+                {plan.tagline && <p style={styles.cardTagline}>{plan.tagline}</p>}
               </div>
 
               <div style={styles.priceContainer}>
@@ -799,7 +883,10 @@ const styles = {
     borderRadius: "9999px",
     padding: "4px",
     display: "inline-flex",
+    flexWrap: "wrap",
+    justifyContent: "center",
     alignItems: "center",
+    gap: "4px",
     boxShadow: "inset 0 1px 2px rgba(0,0,0,0.06)",
   },
   toggleBtn: {
